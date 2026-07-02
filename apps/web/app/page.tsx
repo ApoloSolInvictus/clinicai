@@ -660,6 +660,19 @@ function makeStorageId() {
   return globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(16).slice(2)}`;
 }
 
+async function readFileAsBase64(file: File) {
+  return await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error(`No se pudo leer ${file.name}.`));
+    reader.onload = () => {
+      const result = typeof reader.result === "string" ? reader.result : "";
+      const commaIndex = result.indexOf(",");
+      resolve(commaIndex >= 0 ? result.slice(commaIndex + 1) : result);
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
 function uniqueRadiologyUrls(files: RadiologyUploadedFile[], text: string) {
   return Array.from(
     new Set([
@@ -1816,6 +1829,7 @@ export default function Home() {
 
     try {
       const maxBytes = 8 * 1024 * 1024;
+      const inlineUploadLimitBytes = 2_000_000;
       const serverUploadLimitBytes = 3_500_000;
       const totalBytes = input.files.reduce((sum, file) => sum + file.size, 0);
       for (const file of input.files) {
@@ -1869,6 +1883,72 @@ export default function Home() {
         setResult(JSON.stringify({ uploaded: attached, report: savedReport, attachedToReport: payload.attachedToReport, warning }, null, 2));
         return {
           uploaded: attached,
+          report: savedReport,
+          attachedToReport: typeof payload.attachedToReport === "boolean" ? payload.attachedToReport : undefined,
+          warning
+        };
+      }
+
+      async function uploadThroughInlineJson(reason?: unknown) {
+        if (totalBytes > inlineUploadLimitBytes) {
+          const detail = reason instanceof Error ? reason.message : "La subida JSON no aplica para este lote.";
+          throw new Error(`${detail} La subida JSON segura acepta hasta ${(inlineUploadLimitBytes / 1_000_000).toFixed(1)} MB por lote.`);
+        }
+
+        const inlineFiles = await Promise.all(
+          input.files.map(async (file) => ({
+            name: file.name,
+            contentType: getRadiologyFileContentType(file),
+            size: file.size,
+            dataBase64: await readFileAsBase64(file)
+          }))
+        );
+
+        const { response, payload } = await fetchJsonWithTimeout(
+          "/api/radiology/uploads",
+          {
+            method: "POST",
+            headers: { "content-type": "application/json", ...(await session.getAuthHeaders()) },
+            body: JSON.stringify({
+              clinicId,
+              patientId: input.patient.id,
+              reportId: input.report.id === newDictationReportId ? undefined : input.report.id,
+              inlineFiles
+            })
+          },
+          45_000,
+          "No se pudieron subir los archivos por JSON seguro"
+        );
+        if (!response.ok) {
+          const detail = [payload.error, payload.hint].filter((item): item is string => typeof item === "string").join(" ");
+          throw new Error(detail || "No se pudieron subir los archivos por JSON seguro.");
+        }
+
+        const uploaded = Array.isArray(payload.uploaded) ? (payload.uploaded as RadiologyUploadedFile[]) : [];
+        const savedReport = payload.report && typeof payload.report === "object" ? (payload.report as PatientReport) : undefined;
+        const previousReason = reason instanceof Error ? reason.message : typeof reason === "string" ? reason : "";
+        if (payload.state) {
+          setState(payload.state as CentralState);
+        }
+        setExecution({
+          status: "completed",
+          title: "Radiologia subida",
+          message: `${uploaded.length} archivo(s) guardado(s) por JSON seguro para ${input.patient.name}.`,
+          intent: "historial",
+          forwarded: false,
+          source: previousReason ? "Firebase Storage JSON fallback" : "Firebase Storage JSON",
+          taskId: input.report.id,
+          updatedAt: new Date().toISOString()
+        });
+        const warning = [
+          typeof payload.warning === "string" ? payload.warning : "Archivos guardados.",
+          previousReason
+            ? `JSON seguro usado despues de este fallo: ${previousReason}`
+            : "Subida JSON segura usada para evitar bloqueo multipart/directo."
+        ].join(" ");
+        setResult(JSON.stringify({ uploaded, report: savedReport, attachedToReport: payload.attachedToReport, warning }, null, 2));
+        return {
+          uploaded,
           report: savedReport,
           attachedToReport: typeof payload.attachedToReport === "boolean" ? payload.attachedToReport : undefined,
           warning
@@ -1992,18 +2072,23 @@ export default function Home() {
         };
       }
 
-      if (totalBytes <= serverUploadLimitBytes) {
+      if (totalBytes <= inlineUploadLimitBytes) {
         try {
-          return await uploadThroughServerFallback();
-        } catch (serverError) {
+          return await uploadThroughInlineJson();
+        } catch (inlineError) {
           try {
             const uploaded = await uploadDirectToFirebase();
-            const serverReason = serverError instanceof Error ? serverError.message : "La subida server no completo.";
-            return await attachUploadedFiles(uploaded, "Firebase Storage directo", `La subida server fallo antes de usar Firebase directo: ${serverReason}`);
+            const inlineReason = inlineError instanceof Error ? inlineError.message : "La subida JSON no completo.";
+            return await attachUploadedFiles(uploaded, "Firebase Storage directo", `La subida JSON fallo antes de usar Firebase directo: ${inlineReason}`);
           } catch (directError) {
-            const serverReason = serverError instanceof Error ? serverError.message : "La subida server no completo.";
-            const directReason = directError instanceof Error ? directError.message : "La subida directa no completo.";
-            throw new Error(`Subida server fallo: ${serverReason} Subida directa fallo: ${directReason}`);
+            try {
+              return await uploadThroughServerFallback(directError);
+            } catch (serverError) {
+              const inlineReason = inlineError instanceof Error ? inlineError.message : "La subida JSON no completo.";
+              const directReason = directError instanceof Error ? directError.message : "La subida directa no completo.";
+              const serverReason = serverError instanceof Error ? serverError.message : "La subida multipart no completo.";
+              throw new Error(`Subida JSON fallo: ${inlineReason} Subida directa fallo: ${directReason} Subida multipart fallo: ${serverReason}`);
+            }
           }
         }
       }
@@ -5051,7 +5136,7 @@ function MedicalDictationPanel({
         medicalImagesText: currentImages.join(", ")
       };
       setDraft(nextDraft);
-      setRadiologyStatus("Subiendo archivos de radiologia; los archivos pequenos usan respaldo server seguro y los grandes suben directo a Firebase Storage...");
+      setRadiologyStatus("Subiendo archivos de radiologia; los archivos pequenos usan JSON seguro y los grandes suben directo a Firebase Storage...");
       const uploadResult = await onUploadRadiologyFiles({
         patient,
         report,

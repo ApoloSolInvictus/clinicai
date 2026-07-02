@@ -37,9 +37,32 @@ const attachUploadSchema = z.object({
   uploaded: z.array(uploadedFileSchema).min(1).max(8)
 });
 
+const inlineUploadSchema = z.object({
+  clinicId: z.string().min(1),
+  patientId: z.string().min(1),
+  reportId: z.string().min(1).optional(),
+  inlineFiles: z
+    .array(
+      z.object({
+        name: z.string().min(1).max(260),
+        contentType: z.enum(["image/jpeg", "application/pdf"]),
+        size: z.number().int().nonnegative(),
+        dataBase64: z.string().min(1)
+      })
+    )
+    .min(1)
+    .max(8)
+});
+
 function getUploadLimitBytes() {
   const configured = Number(process.env.RADIOLOGY_UPLOAD_MAX_FILE_MB ?? 8);
   const megabytes = Number.isFinite(configured) && configured > 0 ? configured : 8;
+  return megabytes * 1024 * 1024;
+}
+
+function getInlineUploadLimitBytes() {
+  const configured = Number(process.env.RADIOLOGY_INLINE_UPLOAD_MAX_MB ?? 2);
+  const megabytes = Number.isFinite(configured) && configured > 0 ? configured : 2;
   return megabytes * 1024 * 1024;
 }
 
@@ -85,6 +108,93 @@ function createRadiologyReport(patient: ReturnType<typeof getState>["patients"][
     signedByDoctor: "",
     deliveryChannels: patient.communication.whatsapp ? ["email", "whatsapp"] : ["email"]
   };
+}
+
+type ServerRadiologyFile = {
+  name: string;
+  contentType: UploadedRadiologyFile["contentType"];
+  size: number;
+  buffer: Buffer;
+};
+
+async function saveServerFilesToStorage(input: {
+  clinicId: string;
+  patientId: string;
+  reportId?: string;
+  files: ServerRadiologyFile[];
+}) {
+  await hydrateState();
+  const state = getState();
+  const patient = state.patients.find((item) => item.id === input.patientId && item.clinicId === input.clinicId);
+  if (!patient) {
+    return { ok: false as const, response: NextResponse.json({ error: "No se encontro el paciente para esta clinica." }, { status: 404 }) };
+  }
+
+  const shouldAttachToReport = input.reportId && !input.reportId.startsWith("__");
+  const report = shouldAttachToReport ? patient.reports.find((item) => item.id === input.reportId) : undefined;
+  if (shouldAttachToReport && !report) {
+    return { ok: false as const, response: NextResponse.json({ error: "No se encontro el reporte medico indicado para este paciente." }, { status: 404 }) };
+  }
+
+  const uploaded: UploadedRadiologyFile[] = [];
+
+  try {
+    const bucket = await getAdminStorageBucket();
+    const timestamp = Date.now();
+
+    for (const file of input.files) {
+      const extension = acceptedTypes.get(file.contentType) ?? "bin";
+      const token = randomUUID();
+      const filename = sanitizeFilename(file.name);
+      const storagePath = [
+        "openclinic",
+        input.clinicId,
+        "patients",
+        input.patientId,
+        "reports",
+        report?.id ?? "draft",
+        "radiology",
+        `${timestamp}-${randomUUID().slice(0, 8)}-${filename.endsWith(`.${extension}`) ? filename : `${filename}.${extension}`}`
+      ].join("/");
+
+      const storageFile = bucket.file(storagePath);
+      await storageFile.save(file.buffer, {
+        resumable: false,
+        metadata: {
+          contentType: file.contentType,
+          cacheControl: "private, max-age=0, no-transform",
+          metadata: {
+            firebaseStorageDownloadTokens: token,
+            originalName: file.name,
+            clinicId: input.clinicId,
+            patientId: input.patientId,
+            reportId: report?.id ?? ""
+          }
+        }
+      });
+
+      uploaded.push({
+        name: file.name,
+        url: buildDownloadUrl(bucket.name, storagePath, token),
+        path: storagePath,
+        contentType: file.contentType,
+        size: file.size
+      });
+    }
+  } catch (error) {
+    return {
+      ok: false as const,
+      response: NextResponse.json(
+        {
+          error: error instanceof Error ? error.message : "No se pudieron guardar los archivos en Firebase Storage.",
+          hint: "Confirma FIREBASE_STORAGE_BUCKET/NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET en Vercel y que el service account tenga permisos de Storage."
+        },
+        { status: 502 }
+      )
+    };
+  }
+
+  return { ok: true as const, uploaded };
 }
 
 async function attachUploads(input: z.infer<typeof attachUploadSchema>, access: AuthenticatedUser) {
@@ -133,10 +243,94 @@ async function attachUploads(input: z.infer<typeof attachUploadSchema>, access: 
   };
 }
 
+function decodeInlineFile(dataBase64: string) {
+  const commaIndex = dataBase64.indexOf(",");
+  const encoded = commaIndex >= 0 ? dataBase64.slice(commaIndex + 1) : dataBase64;
+  return Buffer.from(encoded, "base64");
+}
+
+async function handleInlineJsonUpload(input: z.infer<typeof inlineUploadSchema>, access: AuthenticatedUser) {
+  if (!canAccessClinic(access, input.clinicId)) {
+    return NextResponse.json({ error: "No tienes acceso a esta clinica." }, { status: 403 });
+  }
+
+  const maxBytes = getUploadLimitBytes();
+  const inlineMaxBytes = getInlineUploadLimitBytes();
+  const totalBytes = input.inlineFiles.reduce((sum, file) => sum + file.size, 0);
+  if (totalBytes > inlineMaxBytes) {
+    return NextResponse.json(
+      {
+        error: `El lote supera el limite de subida JSON de ${(inlineMaxBytes / 1024 / 1024).toFixed(1)} MB.`,
+        hint: "Para archivos mas grandes, usa subida directa a Firebase Storage o reduce el lote."
+      },
+      { status: 413 }
+    );
+  }
+
+  const files: ServerRadiologyFile[] = [];
+  for (const file of input.inlineFiles) {
+    if (file.size > maxBytes) {
+      return NextResponse.json({ error: `${file.name} supera el limite de ${Math.round(maxBytes / 1024 / 1024)} MB.` }, { status: 400 });
+    }
+
+    const buffer = decodeInlineFile(file.dataBase64);
+    if (buffer.length === 0 || buffer.length !== file.size) {
+      return NextResponse.json(
+        {
+          error: `El contenido de ${file.name} no coincide con el archivo seleccionado.`,
+          hint: "Vuelve a seleccionar el archivo y reintenta la subida."
+        },
+        { status: 400 }
+      );
+    }
+
+    files.push({
+      name: file.name,
+      contentType: file.contentType,
+      size: file.size,
+      buffer
+    });
+  }
+
+  const saved = await saveServerFilesToStorage({
+    clinicId: input.clinicId,
+    patientId: input.patientId,
+    reportId: input.reportId,
+    files
+  });
+  if (!saved.ok) return saved.response;
+
+  return (
+    await attachUploads(
+      {
+        clinicId: input.clinicId,
+        patientId: input.patientId,
+        reportId: input.reportId,
+        uploaded: saved.uploaded
+      },
+      access
+    )
+  ).response;
+}
+
 async function handleJsonUpload(request: Request, access: AuthenticatedUser) {
-  const parsed = attachUploadSchema.safeParse(await request.json().catch(() => null));
+  const body = await request.json().catch(() => null);
+
+  const inlineParsed = inlineUploadSchema.safeParse(body);
+  if (inlineParsed.success) {
+    return handleInlineJsonUpload(inlineParsed.data, access);
+  }
+
+  const parsed = attachUploadSchema.safeParse(body);
   if (!parsed.success) {
-    return NextResponse.json({ error: "Payload invalido", issues: parsed.error.flatten() }, { status: 400 });
+    return NextResponse.json(
+      {
+        error: "Payload invalido",
+        issues: parsed.error.flatten(),
+        inlineIssues: inlineParsed.error.flatten()
+      },
+      { status: 400 }
+    );
   }
 
   if (!canAccessClinic(access, parsed.data.clinicId)) {
