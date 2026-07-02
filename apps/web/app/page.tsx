@@ -600,6 +600,36 @@ async function readApiResponse(response: Response, fallback: string) {
   }
 }
 
+async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, message: string) {
+  let timeoutId: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<T>((_, reject) => {
+        timeoutId = setTimeout(() => reject(new Error(message)), timeoutMs);
+      })
+    ]);
+  } finally {
+    if (timeoutId) clearTimeout(timeoutId);
+  }
+}
+
+async function fetchJsonWithTimeout(url: string, init: RequestInit, timeoutMs: number, fallback: string) {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const response = await fetch(url, { ...init, signal: controller.signal });
+    return { response, payload: await readApiResponse(response, fallback) };
+  } catch (error) {
+    if (error instanceof Error && error.name === "AbortError") {
+      throw new Error(`${fallback}: tiempo limite agotado tras ${Math.round(timeoutMs / 1000)} segundos.`);
+    }
+    throw error;
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
 function appendReportBlock(current: string, block: string) {
   const trimmed = current.trim();
   return trimmed ? `${trimmed}\n\n${block}` : block;
@@ -1721,21 +1751,24 @@ export default function Home() {
     message: string;
     language: RadiologyLanguage;
   }) {
-    setBusy(true);
     try {
-      const response = await fetch("/api/radiology", {
-        method: "POST",
-        headers: { "content-type": "application/json", ...(await session.getAuthHeaders()) },
-        body: JSON.stringify({
-          clinicId,
-          patientId: input.patient.id,
-          reportId: input.report.id === newDictationReportId ? undefined : input.report.id,
-          imageUrl: input.imageUrl,
-          message: input.message,
-          language: input.language
-        })
-      });
-      const payload = await readApiResponse(response, "No se pudo analizar la radiografia");
+      const { response, payload } = await fetchJsonWithTimeout(
+        "/api/radiology",
+        {
+          method: "POST",
+          headers: { "content-type": "application/json", ...(await session.getAuthHeaders()) },
+          body: JSON.stringify({
+            clinicId,
+            patientId: input.patient.id,
+            reportId: input.report.id === newDictationReportId ? undefined : input.report.id,
+            imageUrl: input.imageUrl,
+            message: input.message,
+            language: input.language
+          })
+        },
+        45_000,
+        "No se pudo analizar la radiografia"
+      );
       if (!response.ok) {
         const detail = [payload.error, payload.hint].filter((item): item is string => typeof item === "string").join(" ");
         throw new Error(detail || "No se pudo analizar la radiografia.");
@@ -1749,10 +1782,10 @@ export default function Home() {
       setExecution({
         status: "completed",
         title: "Analisis radiologico listo",
-        message: `Borrador IA generado para ${input.patient.name}; requiere revision medica antes de guardar, aprobar o enviar.`,
+        message: `RapidAPI respondio directo para ${input.patient.name}; borrador IA pendiente de revision medica.`,
         intent: "historial",
         forwarded: false,
-        source: "RapidAPI Radiology",
+        source: "RapidAPI Radiology directo",
         taskId: input.report.id,
         updatedAt: new Date().toISOString()
       });
@@ -1765,13 +1798,11 @@ export default function Home() {
         message: error instanceof Error ? error.message : "No se pudo analizar la radiografia.",
         intent: "historial",
         forwarded: false,
-        source: "RapidAPI Radiology",
+        source: "RapidAPI Radiology directo",
         updatedAt: new Date().toISOString()
       });
       setResult(error instanceof Error ? error.message : "No se pudo analizar la radiografia.");
       return undefined;
-    } finally {
-      setBusy(false);
     }
   }
 
@@ -1782,7 +1813,6 @@ export default function Home() {
   }): Promise<RadiologyUploadResult | undefined> {
     if (input.files.length === 0) return { uploaded: [] };
 
-    setBusy(true);
     try {
       const storage = getFirebaseClientStorage();
       if (!storage) {
@@ -1812,16 +1842,20 @@ export default function Home() {
           `${Date.now()}-${makeStorageId().slice(0, 8)}-${safeName}`
         ].join("/");
         const storageRef = ref(storage, path);
-        const snapshot = await uploadBytes(storageRef, file, {
-          contentType,
-          customMetadata: {
-            clinicId,
-            patientId: input.patient.id,
-            reportId: input.report.id === newDictationReportId ? "" : input.report.id,
-            originalName: file.name
-          }
-        });
-        const url = await getDownloadURL(snapshot.ref);
+        const snapshot = await withTimeout(
+          uploadBytes(storageRef, file, {
+            contentType,
+            customMetadata: {
+              clinicId,
+              patientId: input.patient.id,
+              reportId: input.report.id === newDictationReportId ? "" : input.report.id,
+              originalName: file.name
+            }
+          }),
+          60_000,
+          `Firebase Storage no termino de subir ${file.name} en 60 segundos.`
+        );
+        const url = await withTimeout(getDownloadURL(snapshot.ref), 20_000, `Firebase Storage no devolvio URL para ${file.name}.`);
         uploaded.push({
           name: file.name,
           url,
@@ -1831,17 +1865,21 @@ export default function Home() {
         });
       }
 
-      const response = await fetch("/api/radiology/uploads", {
-        method: "POST",
-        headers: { "content-type": "application/json", ...(await session.getAuthHeaders()) },
-        body: JSON.stringify({
-          clinicId,
-          patientId: input.patient.id,
-          reportId: input.report.id === newDictationReportId ? undefined : input.report.id,
-          uploaded
-        })
-      });
-      const payload = await readApiResponse(response, "No se pudieron subir los archivos");
+      const { response, payload } = await fetchJsonWithTimeout(
+        "/api/radiology/uploads",
+        {
+          method: "POST",
+          headers: { "content-type": "application/json", ...(await session.getAuthHeaders()) },
+          body: JSON.stringify({
+            clinicId,
+            patientId: input.patient.id,
+            reportId: input.report.id === newDictationReportId ? undefined : input.report.id,
+            uploaded
+          })
+        },
+        30_000,
+        "No se pudieron anexar los archivos al reporte"
+      );
       if (!response.ok) {
         const detail = [payload.error, payload.hint].filter((item): item is string => typeof item === "string").join(" ");
         throw new Error(detail || "No se pudieron subir los archivos.");
@@ -1881,8 +1919,6 @@ export default function Home() {
       });
       setResult(error instanceof Error ? error.message : "No se pudieron subir los archivos.");
       return undefined;
-    } finally {
-      setBusy(false);
     }
   }
 
@@ -4726,6 +4762,7 @@ function MedicalDictationPanel({
   const [interimText, setInterimText] = useState("");
   const [dictationError, setDictationError] = useState("");
   const [radiologyStatus, setRadiologyStatus] = useState("");
+  const [radiologyBusy, setRadiologyBusy] = useState(false);
   const [radiologyFiles, setRadiologyFiles] = useState<File[]>([]);
   const [uploadedRadiologyFiles, setUploadedRadiologyFiles] = useState<RadiologyUploadedFile[]>([]);
   const [radiologyDraft, setRadiologyDraft] = useState({
@@ -4763,6 +4800,7 @@ function MedicalDictationPanel({
     setInterimText("");
     setDictationError("");
     setRadiologyStatus("");
+    setRadiologyBusy(false);
     setRadiologyFiles([]);
     setUploadedRadiologyFiles([]);
     if (radiologyInputRef.current) {
@@ -4897,69 +4935,74 @@ function MedicalDictationPanel({
       return;
     }
 
-    const currentImages = splitList(draft.medicalImagesText);
-    let nextDraft = {
-      ...draft,
-      summary: draft.summary.trim() || "Adjuntos de radiologia cargados; pendiente de analisis IA y revision medica.",
-      medicalImagesText: currentImages.join(", ")
-    };
-    setDraft(nextDraft);
-    setRadiologyStatus("Subiendo archivos de radiologia a Firebase Storage...");
-    const uploadResult = await onUploadRadiologyFiles({
-      patient,
-      report,
-      files: radiologyFiles
-    });
-    const uploaded = uploadResult?.uploaded ?? [];
-    if (!uploaded || uploaded.length === 0) {
-      setRadiologyStatus("No se subieron archivos de radiologia. Revisa la trazabilidad para ver el error de Firebase Storage.");
-      return;
-    }
-    const reportForUpload = uploadResult?.report ?? report;
-
-    setUploadedRadiologyFiles((current) => {
-      const byUrl = new Map(current.map((file) => [file.url, file]));
-      uploaded.forEach((file) => byUrl.set(file.url, file));
-      return Array.from(byUrl.values());
-    });
-    const nextImages = Array.from(new Set([...currentImages, ...uploaded.map((file) => file.url)]));
-    nextDraft = {
-      ...draft,
-      summary: draft.summary.trim() || "Adjuntos de radiologia cargados; pendiente de analisis IA y revision medica.",
-      medicalImagesText: nextImages.join(", ")
-    };
-    setDraft(nextDraft);
-    setRadiologyDraft((current) => ({ ...current, imageUrl: uploaded[0]?.url ?? current.imageUrl }));
-    setRadiologyFiles([]);
-    if (radiologyInputRef.current) {
-      radiologyInputRef.current.value = "";
-    }
-    await persistDraft(nextDraft, reportForUpload);
-    setRadiologyStatus(`${uploaded.length} archivo(s) subidos y guardados en el paciente. Analizando adjuntos...`);
-
-    let completed = 0;
-    for (let index = 0; index < uploaded.length; index += 1) {
-      const file = uploaded[index];
-      setRadiologyStatus(`Analizando ${file.name} (${index + 1} de ${uploaded.length})...`);
-      const result = await onAnalyzeRadiology({
+    setRadiologyBusy(true);
+    try {
+      const currentImages = splitList(draft.medicalImagesText);
+      let nextDraft = {
+        ...draft,
+        summary: draft.summary.trim() || "Adjuntos de radiologia cargados; pendiente de analisis IA y revision medica.",
+        medicalImagesText: currentImages.join(", ")
+      };
+      setDraft(nextDraft);
+      setRadiologyStatus("Subiendo archivos de radiologia a Firebase Storage...");
+      const uploadResult = await onUploadRadiologyFiles({
         patient,
-        report: reportForUpload,
-        imageUrl: file.url,
-        message: radiologyDraft.message.trim() || getDefaultRadiologyPrompt(radiologyDraft.language),
-        language: radiologyDraft.language
+        report,
+        files: radiologyFiles
       });
-      if (result) {
-        nextDraft = withRadiologyResult(nextDraft, result);
-        setDraft(nextDraft);
-        completed += 1;
+      const uploaded = uploadResult?.uploaded ?? [];
+      if (!uploaded || uploaded.length === 0) {
+        setRadiologyStatus("No se subieron archivos de radiologia. Revisa la trazabilidad para ver el error de Firebase Storage.");
+        return;
       }
-    }
+      const reportForUpload = uploadResult?.report ?? report;
 
-    if (completed > 0) {
+      setUploadedRadiologyFiles((current) => {
+        const byUrl = new Map(current.map((file) => [file.url, file]));
+        uploaded.forEach((file) => byUrl.set(file.url, file));
+        return Array.from(byUrl.values());
+      });
+      const nextImages = Array.from(new Set([...currentImages, ...uploaded.map((file) => file.url)]));
+      nextDraft = {
+        ...draft,
+        summary: draft.summary.trim() || "Adjuntos de radiologia cargados; pendiente de analisis IA y revision medica.",
+        medicalImagesText: nextImages.join(", ")
+      };
+      setDraft(nextDraft);
+      setRadiologyDraft((current) => ({ ...current, imageUrl: uploaded[0]?.url ?? current.imageUrl }));
+      setRadiologyFiles([]);
+      if (radiologyInputRef.current) {
+        radiologyInputRef.current.value = "";
+      }
       await persistDraft(nextDraft, reportForUpload);
-      setRadiologyStatus(`${uploaded.length} archivo(s) guardados; ${completed} borrador(es) IA agregados y guardados en el paciente.`);
-    } else {
-      setRadiologyStatus(`${uploaded.length} archivo(s) guardados en el paciente, pero la IA no completo el analisis.`);
+      setRadiologyStatus(`${uploaded.length} archivo(s) subidos y guardados. Analizando adjuntos con RapidAPI...`);
+
+      let completed = 0;
+      for (let index = 0; index < uploaded.length; index += 1) {
+        const file = uploaded[index];
+        setRadiologyStatus(`Analizando ${file.name} (${index + 1} de ${uploaded.length})...`);
+        const result = await onAnalyzeRadiology({
+          patient,
+          report: reportForUpload,
+          imageUrl: file.url,
+          message: radiologyDraft.message.trim() || getDefaultRadiologyPrompt(radiologyDraft.language),
+          language: radiologyDraft.language
+        });
+        if (result) {
+          nextDraft = withRadiologyResult(nextDraft, result);
+          setDraft(nextDraft);
+          completed += 1;
+        }
+      }
+
+      if (completed > 0) {
+        await persistDraft(nextDraft, reportForUpload);
+        setRadiologyStatus(`${uploaded.length} archivo(s) guardados; ${completed} borrador(es) IA agregados y guardados en el paciente.`);
+      } else {
+        setRadiologyStatus(`${uploaded.length} archivo(s) guardados en el paciente, pero RapidAPI no completo el analisis. Revisa la trazabilidad de "IA radiologica".`);
+      }
+    } finally {
+      setRadiologyBusy(false);
     }
   }
 
@@ -4971,25 +5014,30 @@ function MedicalDictationPanel({
       return;
     }
 
-    setRadiologyStatus("Analizando radiografia con IA...");
-    const result = await onAnalyzeRadiology({
-      patient,
-      report,
-      imageUrl,
-      message,
-      language: radiologyDraft.language
-    });
+    setRadiologyBusy(true);
+    try {
+      setRadiologyStatus("Analizando radiografia con RapidAPI...");
+      const result = await onAnalyzeRadiology({
+        patient,
+        report,
+        imageUrl,
+        message,
+        language: radiologyDraft.language
+      });
 
-    if (!result) {
-      setRadiologyStatus("No se pudo completar el analisis radiologico.");
-      return;
+      if (!result) {
+        setRadiologyStatus("No se pudo completar el analisis radiologico. Revisa la trazabilidad de RapidAPI Radiology.");
+        return;
+      }
+
+      const nextDraft = withRadiologyResult(draft, result);
+      setDraft(nextDraft);
+      setRadiologyDraft((current) => ({ ...current, imageUrl, message }));
+      await persistDraft(nextDraft);
+      setRadiologyStatus("Borrador IA agregado y guardado en el reporte del paciente. Revisa y corrige antes de aprobar.");
+    } finally {
+      setRadiologyBusy(false);
     }
-
-    const nextDraft = withRadiologyResult(draft, result);
-    setDraft(nextDraft);
-    setRadiologyDraft((current) => ({ ...current, imageUrl, message }));
-    await persistDraft(nextDraft);
-    setRadiologyStatus("Borrador IA agregado y guardado en el reporte del paciente. Revisa y corrige antes de aprobar.");
   }
 
   async function analyzeAllRadiologyImages() {
@@ -4999,36 +5047,41 @@ function MedicalDictationPanel({
       return;
     }
 
-    let completed = 0;
-    let nextDraft = draft;
-    let reportForAnalysis = report;
-    for (let index = 0; index < urls.length; index += 1) {
-      const imageUrl = urls[index];
-      setRadiologyStatus(`Analizando adjunto ${index + 1} de ${urls.length}...`);
-      const result = await onAnalyzeRadiology({
-        patient,
-        report: reportForAnalysis,
-        imageUrl,
-        message: radiologyDraft.message.trim() || getDefaultRadiologyPrompt(radiologyDraft.language),
-        language: radiologyDraft.language
-      });
-      if (result) {
-        nextDraft = withRadiologyResult(nextDraft, result);
-        setDraft(nextDraft);
-        completed += 1;
+    setRadiologyBusy(true);
+    try {
+      let completed = 0;
+      let nextDraft = draft;
+      let reportForAnalysis = report;
+      for (let index = 0; index < urls.length; index += 1) {
+        const imageUrl = urls[index];
+        setRadiologyStatus(`Analizando adjunto ${index + 1} de ${urls.length} con RapidAPI...`);
+        const result = await onAnalyzeRadiology({
+          patient,
+          report: reportForAnalysis,
+          imageUrl,
+          message: radiologyDraft.message.trim() || getDefaultRadiologyPrompt(radiologyDraft.language),
+          language: radiologyDraft.language
+        });
+        if (result) {
+          nextDraft = withRadiologyResult(nextDraft, result);
+          setDraft(nextDraft);
+          completed += 1;
+        }
       }
-    }
 
-    if (completed > 0) {
-      const savedReport = await persistDraft(nextDraft, reportForAnalysis);
-      reportForAnalysis = savedReport ?? reportForAnalysis;
-    }
+      if (completed > 0) {
+        const savedReport = await persistDraft(nextDraft, reportForAnalysis);
+        reportForAnalysis = savedReport ?? reportForAnalysis;
+      }
 
-    setRadiologyStatus(
-      completed > 0
-        ? `${completed} borrador(es) IA agregados y guardados en el paciente. Revisa y corrige antes de aprobar.`
-        : "No se pudo completar el analisis de los adjuntos."
-    );
+      setRadiologyStatus(
+        completed > 0
+          ? `${completed} borrador(es) IA agregados y guardados en el paciente. Revisa y corrige antes de aprobar.`
+          : "RapidAPI no completo el analisis de los adjuntos. Revisa la trazabilidad de RapidAPI Radiology."
+      );
+    } finally {
+      setRadiologyBusy(false);
+    }
   }
 
   const canUseMicrophone = speechSupport === "supported";
@@ -5223,24 +5276,24 @@ function MedicalDictationPanel({
         {radiologyStatus ? <div className="dictation-live"><p>{radiologyStatus}</p></div> : null}
 
         <div className="button-row">
-          <button className="btn" type="button" onClick={uploadRadiologyFiles} disabled={busy || radiologyFiles.length === 0}>
+          <button className="btn" type="button" onClick={uploadRadiologyFiles} disabled={radiologyBusy || radiologyFiles.length === 0}>
             <FilePlus2 size={18} />
-            {busy ? "Subiendo" : "Subir JPG/PDF"}
+            {radiologyBusy ? "Procesando" : "Subir JPG/PDF"}
           </button>
           <button
             className="btn"
             type="button"
             onClick={() => setRadiologyDraft((current) => ({ ...current, imageUrl: findFirstHttpsUrl(draft.medicalImagesText) }))}
-            disabled={busy || !findFirstHttpsUrl(draft.medicalImagesText)}
+            disabled={radiologyBusy || !findFirstHttpsUrl(draft.medicalImagesText)}
           >
             <FileText size={18} />
             Usar adjunto
           </button>
-          <button className="btn primary" type="button" onClick={analyzeRadiologyImage} disabled={busy || !radiologyReady}>
+          <button className="btn primary" type="button" onClick={analyzeRadiologyImage} disabled={radiologyBusy || !radiologyReady}>
             <Bot size={18} />
-            {busy ? "Analizando" : "Analizar radiografia"}
+            {radiologyBusy ? "Analizando" : "Analizar radiografia"}
           </button>
-          <button className="btn" type="button" onClick={analyzeAllRadiologyImages} disabled={busy || radiologyUrls.length === 0}>
+          <button className="btn" type="button" onClick={analyzeAllRadiologyImages} disabled={radiologyBusy || radiologyUrls.length === 0}>
             <Bot size={18} />
             Analizar adjuntos
           </button>
