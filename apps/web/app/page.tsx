@@ -62,6 +62,7 @@ import type {
   StaffMember,
   TaskIntent
 } from "@/lib/data";
+import { roleLabel } from "@/lib/demo-user-roles";
 import { useFirebaseSession } from "@/lib/use-firebase-session";
 
 type HealthState = {
@@ -443,6 +444,42 @@ const navItems: NavItem[] = [
   { id: "automatizaciones", icon: Bot, label: "Automatizaciones" },
   { id: "configuracion", icon: Settings, label: "Configuracion" }
 ];
+
+const allModuleIds = navItems.map((item) => item.id);
+
+const roleModuleAccess: Record<string, ModuleId[]> = {
+  "platform-admin": allModuleIds,
+  "super-admin": allModuleIds,
+  "clinic-admin": allModuleIds,
+  medico: ["dashboard", "agenda", "pacientes", "medicos", "reportes", "automatizaciones"],
+  cajera: ["dashboard", "agenda", "pacientes", "caja", "reportes", "automatizaciones"],
+  contador: ["dashboard", "caja", "reportes", "automatizaciones"],
+  recepcion: ["dashboard", "agenda", "pacientes", "automatizaciones"]
+};
+
+function getAllowedModules(role: string | null | undefined) {
+  return roleModuleAccess[role ?? ""] ?? ["dashboard"];
+}
+
+function canAccessModule(role: string | null | undefined, moduleId: ModuleId) {
+  return getAllowedModules(role).includes(moduleId);
+}
+
+function isAdminRole(role: string | null | undefined) {
+  return role === "platform-admin" || role === "super-admin" || role === "clinic-admin";
+}
+
+function canUseManualOpenClaw(role: string | null | undefined) {
+  return isAdminRole(role);
+}
+
+function canReviewPatientMessages(role: string | null | undefined) {
+  return isAdminRole(role) || role === "recepcion";
+}
+
+function canUseAutomationTemplate(role: string | null | undefined, template: AutomationTemplate) {
+  return isAdminRole(role) || template.role === role;
+}
 
 const moduleCopy: Record<ModuleId, string> = {
   dashboard: "Centro operativo",
@@ -999,6 +1036,15 @@ export default function Home() {
   const clinicReports = state?.reports.filter((item) => item.clinicId === clinicId) ?? [];
   const clinicAutomations = state?.automations.filter((item) => item.clinicId === clinicId) ?? [];
   const clinicEvents = state?.events.filter((item) => item.clinicId === clinicId).slice(0, 6) ?? [];
+  const currentRole = session.profile?.role ?? "clinic-user";
+  const allowedModules = useMemo(() => getAllowedModules(currentRole), [currentRole]);
+  const visibleNavItems = useMemo(() => navItems.filter((item) => allowedModules.includes(item.id)), [allowedModules]);
+  const visibleAutomations = useMemo(
+    () => clinicAutomations.filter((template) => canUseAutomationTemplate(currentRole, template)),
+    [clinicAutomations, currentRole]
+  );
+  const showManualOpenClaw = canUseManualOpenClaw(currentRole);
+  const showMessageApproval = canReviewPatientMessages(currentRole);
   const localNodeOnline = health?.ok === true;
   const centralQueueReady = !localNodeOnline && (health?.queueMode === true || health?.operational === true);
   const nodeStatusLabel = localNodeOnline
@@ -1013,6 +1059,12 @@ export default function Home() {
     if (savedUrl) setLocalNodeUrl(savedUrl);
     if (savedToken) setLocalNodeToken(savedToken);
   }, []);
+
+  useEffect(() => {
+    if (!allowedModules.includes(activeModule)) {
+      setActiveModule(allowedModules[0] ?? "dashboard");
+    }
+  }, [activeModule, allowedModules]);
 
   async function loadState() {
     const response = await fetch("/api/state", {
@@ -1176,6 +1228,10 @@ export default function Home() {
   }
 
   function navigateToWork(focus: WorkFocus) {
+    if (!allowedModules.includes(focus.module)) {
+      setActiveModule(allowedModules[0] ?? "dashboard");
+      return;
+    }
     setWorkFocus(focus);
     setActiveModule(focus.module);
   }
@@ -1731,8 +1787,8 @@ export default function Home() {
         className: "icon-green",
         focus: { module: "automatizaciones", kind: "automation" } satisfies WorkFocus
       }
-    ];
-  }, [centralQueueReady, clinicCash, clinicPatients, clinicStaff, localNodeOnline, state?.tasks]);
+    ].filter((metric) => canAccessModule(currentRole, metric.focus.module));
+  }, [centralQueueReady, clinicCash, clinicPatients, clinicStaff, currentRole, localNodeOnline, state?.tasks]);
 
   if (session.loading) {
     return (
@@ -1813,7 +1869,7 @@ export default function Home() {
     );
   }
 
-  const activeNav = navItems.find((item) => item.id === activeModule) ?? navItems[0];
+  const activeNav = visibleNavItems.find((item) => item.id === activeModule) ?? visibleNavItems[0] ?? navItems[0];
 
   return (
     <div className="app-shell">
@@ -1829,7 +1885,7 @@ export default function Home() {
         </div>
 
         <nav className="nav-group" aria-label="Modulos">
-          {navItems.map((item) => (
+          {visibleNavItems.map((item) => (
             <button
               className={`nav-item ${activeModule === item.id ? "active" : ""}`}
               key={item.id}
@@ -1844,7 +1900,7 @@ export default function Home() {
 
         <div className="side-status">
           <span>Rol</span>
-          <strong>{session.profile?.role ?? "clinic-user"}</strong>
+          <strong>{roleLabel(currentRole)}</strong>
         </div>
       </aside>
 
@@ -1921,7 +1977,7 @@ export default function Home() {
           <div className="workspace-main">
             {activeModule === "dashboard" ? (
               <DashboardModule
-                automations={clinicAutomations}
+                automations={visibleAutomations}
                 events={clinicEvents}
                 onRunAutomation={runAutomation}
                 onNavigate={navigateToWork}
@@ -1995,7 +2051,7 @@ export default function Home() {
                 invoices={clinicInvoices}
                 appointments={clinicAppointments}
                 staff={clinicStaff}
-                automations={clinicAutomations}
+                automations={visibleAutomations}
                 busy={busy}
                 focus={workFocus?.module === "caja" ? workFocus : null}
                 onNavigate={navigateToWork}
@@ -2013,7 +2069,7 @@ export default function Home() {
             ) : null}
             {activeModule === "automatizaciones" ? (
               <AutomationsModule
-                automations={clinicAutomations}
+                automations={visibleAutomations}
                 outbox={outbox}
                 outboxBusy={outboxBusy}
                 outboxStatus={outboxStatus}
@@ -2026,6 +2082,7 @@ export default function Home() {
                 onReviewOutboxMessage={reviewOutboxMessage}
                 onRunAutomation={runAutomation}
                 busy={busy}
+                showMessageApproval={showMessageApproval}
               />
             ) : null}
             {activeModule === "configuracion" ? (
@@ -2036,25 +2093,29 @@ export default function Home() {
           {activeModule === "dashboard" ? (
             <aside className="workspace-side">
               <NodePanel health={health} result={result} />
-              <CommandPanel
-                form={form}
-                clinics={state?.clinics ?? []}
-                busy={busy}
-                onChange={setForm}
-                onSubmit={submitTask}
-              />
-              <MessageApprovalPanel
-                outbox={outbox}
-                busy={outboxBusy}
-                status={outboxStatus}
-                localNodeUrl={localNodeUrl}
-                localNodeToken={localNodeToken}
-                onLocalNodeUrlChange={setLocalNodeUrl}
-                onLocalNodeTokenChange={setLocalNodeToken}
-                onSaveLocalNodeAccess={saveLocalNodeAccess}
-                onRefresh={refreshOutbox}
-                onReview={reviewOutboxMessage}
-              />
+              {showManualOpenClaw ? (
+                <CommandPanel
+                  form={form}
+                  clinics={state?.clinics ?? []}
+                  busy={busy}
+                  onChange={setForm}
+                  onSubmit={submitTask}
+                />
+              ) : null}
+              {showMessageApproval ? (
+                <MessageApprovalPanel
+                  outbox={outbox}
+                  busy={outboxBusy}
+                  status={outboxStatus}
+                  localNodeUrl={localNodeUrl}
+                  localNodeToken={localNodeToken}
+                  onLocalNodeUrlChange={setLocalNodeUrl}
+                  onLocalNodeTokenChange={setLocalNodeToken}
+                  onSaveLocalNodeAccess={saveLocalNodeAccess}
+                  onRefresh={refreshOutbox}
+                  onReview={reviewOutboxMessage}
+                />
+              ) : null}
             </aside>
           ) : null}
         </section>
@@ -5645,7 +5706,8 @@ function AutomationsModule({
   onRefreshOutbox,
   onReviewOutboxMessage,
   onRunAutomation,
-  busy
+  busy,
+  showMessageApproval
 }: {
   automations: AutomationTemplate[];
   outbox: OutboxState | null;
@@ -5660,21 +5722,24 @@ function AutomationsModule({
   onReviewOutboxMessage: (messageId: string, action: "approve" | "reject") => void;
   onRunAutomation: (template: AutomationTemplate) => void;
   busy: boolean;
+  showMessageApproval: boolean;
 }) {
   return (
     <div className="grid">
-      <MessageApprovalPanel
-        outbox={outbox}
-        busy={outboxBusy}
-        status={outboxStatus}
-        localNodeUrl={localNodeUrl}
-        localNodeToken={localNodeToken}
-        onLocalNodeUrlChange={onLocalNodeUrlChange}
-        onLocalNodeTokenChange={onLocalNodeTokenChange}
-        onSaveLocalNodeAccess={onSaveLocalNodeAccess}
-        onRefresh={onRefreshOutbox}
-        onReview={onReviewOutboxMessage}
-      />
+      {showMessageApproval ? (
+        <MessageApprovalPanel
+          outbox={outbox}
+          busy={outboxBusy}
+          status={outboxStatus}
+          localNodeUrl={localNodeUrl}
+          localNodeToken={localNodeToken}
+          onLocalNodeUrlChange={onLocalNodeUrlChange}
+          onLocalNodeTokenChange={onLocalNodeTokenChange}
+          onSaveLocalNodeAccess={onSaveLocalNodeAccess}
+          onRefresh={onRefreshOutbox}
+          onReview={onReviewOutboxMessage}
+        />
+      ) : null}
 
       <Panel icon={Bot} title="Automatizaciones OpenClaw">
         <div className="surface-list">

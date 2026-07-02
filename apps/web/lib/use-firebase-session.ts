@@ -10,6 +10,7 @@ import {
 } from "firebase/auth";
 import type { User } from "firebase/auth";
 import { getFirebaseClientAuth, isFirebaseClientConfigured } from "./firebase-client";
+import { getDemoUserRoleProfile } from "./demo-user-roles";
 
 export type FirebaseUserProfile = {
   uid: string;
@@ -50,7 +51,9 @@ const localDevUser = {
 
 async function profileFromUser(user: User): Promise<FirebaseUserProfile> {
   const token = await getIdTokenResult(user);
-  const role = typeof token.claims.role === "string" ? token.claims.role : "clinic-user";
+  const claimedRole = typeof token.claims.role === "string" ? token.claims.role : "";
+  const demoRole = getDemoUserRoleProfile(user.email);
+  const role = demoRole?.role ?? (claimedRole || "clinic-user");
   const allClinics = token.claims.allClinics === true || role === "platform-admin" || role === "super-admin";
   const clinicIds = Array.from(
     new Set([
@@ -63,7 +66,7 @@ async function profileFromUser(user: User): Promise<FirebaseUserProfile> {
   return {
     uid: user.uid,
     email: user.email,
-    displayName: user.displayName,
+    displayName: user.displayName ?? demoRole?.name ?? null,
     role,
     clinicIds,
     allClinics

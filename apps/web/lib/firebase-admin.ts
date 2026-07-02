@@ -1,5 +1,6 @@
 import type { DecodedIdToken } from "firebase-admin/auth";
 import { getConfiguredClinicIds } from "./clinic-config";
+import { getDemoUserRoleProfile } from "./demo-user-roles";
 
 export type AuthenticatedUser = {
   uid: string;
@@ -71,7 +72,9 @@ function stringArrayFromClaim(value: unknown) {
 }
 
 function userFromToken(decoded: DecodedIdToken): AuthenticatedUser {
-  const role = typeof decoded.role === "string" ? decoded.role : "clinic-user";
+  const claimedRole = typeof decoded.role === "string" ? decoded.role : "";
+  const demoRole = getDemoUserRoleProfile(decoded.email);
+  const role = demoRole?.role ?? (claimedRole || "clinic-user");
   const allClinics = decoded.allClinics === true || role === "platform-admin" || role === "super-admin";
   const claimClinicIds = [
     ...stringArrayFromClaim(decoded.clinicIds),

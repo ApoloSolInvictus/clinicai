@@ -6,6 +6,7 @@
     "dev": "next dev",
     "build": "next build",
     "firebase:claims": "node scripts/set-user-claims.mjs",
+    "firebase:demo-claims": "node scripts/set-demo-user-claims.mjs",
     "start": "next start",
     "lint": "next lint"
   },
