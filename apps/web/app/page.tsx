@@ -1815,13 +1815,9 @@ export default function Home() {
     if (input.files.length === 0) return { uploaded: [] };
 
     try {
-      const storage = getFirebaseClientStorage();
-      if (!storage) {
-        throw new Error("Firebase Storage no esta configurado en el navegador. Revisa NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET en Vercel.");
-      }
-
       const maxBytes = 8 * 1024 * 1024;
-      const uploaded: RadiologyUploadedFile[] = [];
+      const serverUploadLimitBytes = 3_500_000;
+      const totalBytes = input.files.reduce((sum, file) => sum + file.size, 0);
       for (const file of input.files) {
         const contentType = getRadiologyFileContentType(file);
         if (!contentType) {
@@ -1831,98 +1827,193 @@ export default function Home() {
           throw new Error(`${file.name} supera el limite de 8 MB para radiologia.`);
         }
 
-        const safeName = sanitizeStorageFilename(file.name);
-        const path = [
-          "openclinic",
-          clinicId,
-          "patients",
-          input.patient.id,
-          "reports",
-          input.report.id === newDictationReportId ? "draft" : input.report.id,
-          "radiology",
-          `${Date.now()}-${makeStorageId().slice(0, 8)}-${safeName}`
-        ].join("/");
-        const storageRef = ref(storage, path);
-        const uploadTask = uploadBytesResumable(storageRef, file, {
-          contentType,
-          customMetadata: {
-            clinicId,
-            patientId: input.patient.id,
-            reportId: input.report.id === newDictationReportId ? "" : input.report.id,
-            originalName: file.name
-          }
-        });
-        const snapshot = await new Promise<UploadTaskSnapshot>((resolve, reject) => {
-          const timeoutId = setTimeout(() => {
-            uploadTask.cancel();
-            reject(new Error(`Firebase Storage no termino de subir ${file.name} en 5 minutos. Intenta con una imagen mas liviana o una red mas estable.`));
-          }, 300_000);
+      }
 
-          uploadTask.on(
-            "state_changed",
-            undefined,
-            (error) => {
-              clearTimeout(timeoutId);
-              reject(error);
-            },
-            () => {
-              clearTimeout(timeoutId);
-              resolve(uploadTask.snapshot);
+      async function attachUploadedFiles(uploaded: RadiologyUploadedFile[], source: string, fallbackWarning?: string) {
+        const { response, payload } = await fetchJsonWithTimeout(
+          "/api/radiology/uploads",
+          {
+            method: "POST",
+            headers: { "content-type": "application/json", ...(await session.getAuthHeaders()) },
+            body: JSON.stringify({
+              clinicId,
+              patientId: input.patient.id,
+              reportId: input.report.id === newDictationReportId ? undefined : input.report.id,
+              uploaded
+            })
+          },
+          30_000,
+          "No se pudieron anexar los archivos al reporte"
+        );
+        if (!response.ok) {
+          const detail = [payload.error, payload.hint].filter((item): item is string => typeof item === "string").join(" ");
+          throw new Error(detail || "No se pudieron subir los archivos.");
+        }
+
+        const attached = Array.isArray(payload.uploaded) ? (payload.uploaded as RadiologyUploadedFile[]) : uploaded;
+        const savedReport = payload.report && typeof payload.report === "object" ? (payload.report as PatientReport) : undefined;
+        const warning = typeof payload.warning === "string" ? payload.warning : fallbackWarning;
+        if (payload.state) {
+          setState(payload.state as CentralState);
+        }
+        setExecution({
+          status: "completed",
+          title: "Radiologia subida",
+          message: `${attached.length} archivo(s) guardado(s) en el reporte medico de ${input.patient.name}.`,
+          intent: "historial",
+          forwarded: false,
+          source,
+          taskId: input.report.id,
+          updatedAt: new Date().toISOString()
+        });
+        setResult(JSON.stringify({ uploaded: attached, report: savedReport, attachedToReport: payload.attachedToReport, warning }, null, 2));
+        return {
+          uploaded: attached,
+          report: savedReport,
+          attachedToReport: typeof payload.attachedToReport === "boolean" ? payload.attachedToReport : undefined,
+          warning
+        };
+      }
+
+      async function uploadDirectToFirebase() {
+        const storage = getFirebaseClientStorage();
+        if (!storage) {
+          throw new Error("Firebase Storage no esta configurado en el navegador. Revisa NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET en Vercel.");
+        }
+
+        const uploaded: RadiologyUploadedFile[] = [];
+        for (const file of input.files) {
+          const contentType = getRadiologyFileContentType(file);
+          const safeName = sanitizeStorageFilename(file.name);
+          const path = [
+            "openclinic",
+            clinicId,
+            "patients",
+            input.patient.id,
+            "reports",
+            input.report.id === newDictationReportId ? "draft" : input.report.id,
+            "radiology",
+            `${Date.now()}-${makeStorageId().slice(0, 8)}-${safeName}`
+          ].join("/");
+          const storageRef = ref(storage, path);
+          const uploadTask = uploadBytesResumable(storageRef, file, {
+            contentType,
+            customMetadata: {
+              clinicId,
+              patientId: input.patient.id,
+              reportId: input.report.id === newDictationReportId ? "" : input.report.id,
+              originalName: file.name
             }
-          );
-        });
-        const url = await withTimeout(getDownloadURL(snapshot.ref), 20_000, `Firebase Storage no devolvio URL para ${file.name}.`);
-        uploaded.push({
-          name: file.name,
-          url,
-          path,
-          contentType,
-          size: file.size
-        });
+          });
+          const timeoutMs = Math.max(15_000, Math.min(120_000, Math.ceil(file.size / 256_000) * 15_000));
+          const snapshot = await new Promise<UploadTaskSnapshot>((resolve, reject) => {
+            const timeoutId = setTimeout(() => {
+              uploadTask.cancel();
+              reject(new Error(`Firebase Storage directo no completo ${file.name} en ${Math.round(timeoutMs / 1000)} segundos.`));
+            }, timeoutMs);
+
+            uploadTask.on(
+              "state_changed",
+              undefined,
+              (error) => {
+                clearTimeout(timeoutId);
+                reject(error);
+              },
+              () => {
+                clearTimeout(timeoutId);
+                resolve(uploadTask.snapshot);
+              }
+            );
+          });
+          const url = await withTimeout(getDownloadURL(snapshot.ref), 20_000, `Firebase Storage no devolvio URL para ${file.name}.`);
+          uploaded.push({ name: file.name, url, path, contentType, size: file.size });
+        }
+
+        return uploaded;
       }
 
-      const { response, payload } = await fetchJsonWithTimeout(
-        "/api/radiology/uploads",
-        {
-          method: "POST",
-          headers: { "content-type": "application/json", ...(await session.getAuthHeaders()) },
-          body: JSON.stringify({
-            clinicId,
-            patientId: input.patient.id,
-            reportId: input.report.id === newDictationReportId ? undefined : input.report.id,
-            uploaded
-          })
-        },
-        30_000,
-        "No se pudieron anexar los archivos al reporte"
-      );
-      if (!response.ok) {
-        const detail = [payload.error, payload.hint].filter((item): item is string => typeof item === "string").join(" ");
-        throw new Error(detail || "No se pudieron subir los archivos.");
+      async function uploadThroughServerFallback(reason?: unknown) {
+        if (totalBytes > serverUploadLimitBytes) {
+          const detail = reason instanceof Error ? reason.message : "La subida directa no completo.";
+          throw new Error(`${detail} El respaldo server acepta hasta ${(serverUploadLimitBytes / 1_000_000).toFixed(1)} MB por lote; reduce el archivo o revisa permisos de Firebase Storage.`);
+        }
+
+        const formData = new FormData();
+        formData.append("clinicId", clinicId);
+        formData.append("patientId", input.patient.id);
+        if (input.report.id !== newDictationReportId) {
+          formData.append("reportId", input.report.id);
+        }
+        input.files.forEach((file) => formData.append("files", file));
+
+        const { response, payload } = await fetchJsonWithTimeout(
+          "/api/radiology/uploads",
+          {
+            method: "POST",
+            headers: await session.getAuthHeaders(),
+            body: formData
+          },
+          45_000,
+          "No se pudieron subir los archivos por respaldo server"
+        );
+        if (!response.ok) {
+          const detail = [payload.error, payload.hint].filter((item): item is string => typeof item === "string").join(" ");
+          throw new Error(detail || "No se pudieron subir los archivos por respaldo server.");
+        }
+
+        const uploaded = Array.isArray(payload.uploaded) ? (payload.uploaded as RadiologyUploadedFile[]) : [];
+        const savedReport = payload.report && typeof payload.report === "object" ? (payload.report as PatientReport) : undefined;
+        const directReason = reason instanceof Error ? reason.message : typeof reason === "string" ? reason : "";
+        if (payload.state) {
+          setState(payload.state as CentralState);
+        }
+        setExecution({
+          status: "completed",
+          title: "Radiologia subida",
+          message: `${uploaded.length} archivo(s) guardado(s) por respaldo server para ${input.patient.name}.`,
+          intent: "historial",
+          forwarded: false,
+          source: directReason ? "Firebase Storage server fallback" : "Firebase Storage server",
+          taskId: input.report.id,
+          updatedAt: new Date().toISOString()
+        });
+        const warning = [
+          typeof payload.warning === "string" ? payload.warning : "Archivos guardados.",
+          directReason
+            ? `Respaldo usado porque Firebase directo fallo: ${directReason}`
+            : "Subida prioritaria por servidor para archivos pequenos."
+        ].join(" ");
+        setResult(JSON.stringify({ uploaded, report: savedReport, attachedToReport: payload.attachedToReport, warning }, null, 2));
+        return {
+          uploaded,
+          report: savedReport,
+          attachedToReport: typeof payload.attachedToReport === "boolean" ? payload.attachedToReport : undefined,
+          warning
+        };
       }
 
-      const attached = Array.isArray(payload.uploaded) ? (payload.uploaded as RadiologyUploadedFile[]) : uploaded;
-      const savedReport = payload.report && typeof payload.report === "object" ? (payload.report as PatientReport) : undefined;
-      if (payload.state) {
-        setState(payload.state as CentralState);
+      if (totalBytes <= serverUploadLimitBytes) {
+        try {
+          return await uploadThroughServerFallback();
+        } catch (serverError) {
+          try {
+            const uploaded = await uploadDirectToFirebase();
+            const serverReason = serverError instanceof Error ? serverError.message : "La subida server no completo.";
+            return await attachUploadedFiles(uploaded, "Firebase Storage directo", `La subida server fallo antes de usar Firebase directo: ${serverReason}`);
+          } catch (directError) {
+            const serverReason = serverError instanceof Error ? serverError.message : "La subida server no completo.";
+            const directReason = directError instanceof Error ? directError.message : "La subida directa no completo.";
+            throw new Error(`Subida server fallo: ${serverReason} Subida directa fallo: ${directReason}`);
+          }
+        }
       }
-      setExecution({
-        status: "completed",
-        title: "Radiologia subida",
-        message: `${attached.length} archivo(s) guardado(s) en el reporte medico de ${input.patient.name}.`,
-        intent: "historial",
-        forwarded: false,
-        source: "Firebase Storage",
-        taskId: input.report.id,
-        updatedAt: new Date().toISOString()
-      });
-      setResult(JSON.stringify({ uploaded: attached, report: savedReport, attachedToReport: payload.attachedToReport, warning: payload.warning }, null, 2));
-      return {
-        uploaded: attached,
-        report: savedReport,
-        attachedToReport: typeof payload.attachedToReport === "boolean" ? payload.attachedToReport : undefined,
-        warning: typeof payload.warning === "string" ? payload.warning : undefined
-      };
+
+      try {
+        const uploaded = await uploadDirectToFirebase();
+        return await attachUploadedFiles(uploaded, "Firebase Storage directo");
+      } catch (directError) {
+        return await uploadThroughServerFallback(directError);
+      }
     } catch (error) {
       setExecution({
         status: "failed",
@@ -4960,7 +5051,7 @@ function MedicalDictationPanel({
         medicalImagesText: currentImages.join(", ")
       };
       setDraft(nextDraft);
-      setRadiologyStatus("Subiendo archivos de radiologia a Firebase Storage; puede tardar varios minutos si la imagen es pesada...");
+      setRadiologyStatus("Subiendo archivos de radiologia; los archivos pequenos usan respaldo server seguro y los grandes suben directo a Firebase Storage...");
       const uploadResult = await onUploadRadiologyFiles({
         patient,
         report,
@@ -4968,7 +5059,7 @@ function MedicalDictationPanel({
       });
       const uploaded = uploadResult?.uploaded ?? [];
       if (!uploaded || uploaded.length === 0) {
-        setRadiologyStatus("No se subieron archivos de radiologia. Revisa la trazabilidad para ver el error de Firebase Storage.");
+        setRadiologyStatus("No se subieron archivos de radiologia. Revisa la trazabilidad para ver el error de Firebase Storage o del respaldo server.");
         return;
       }
       const reportForUpload = uploadResult?.report ?? report;
