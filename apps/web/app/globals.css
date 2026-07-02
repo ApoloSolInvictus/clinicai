@@ -1070,9 +1070,10 @@ h1 {
   align-items: center;
   gap: 10px;
   padding: 12px;
-  border: 1px solid var(--line);
+  border: 1px solid rgba(135, 190, 255, 0.24);
   border-radius: 8px;
   background: #fff;
+  color-scheme: light;
 }
 
 .patient-search-bar svg {
@@ -1083,14 +1084,20 @@ h1 {
   min-width: 0;
   border: 0;
   outline: 0;
-  color: var(--ink);
+  color: #0f172a;
+  caret-color: #0f172a;
   background: transparent;
   font: inherit;
   font-size: 14px;
 }
 
+.patient-search-bar input::placeholder {
+  color: #64748b;
+  opacity: 1;
+}
+
 .patient-search-bar span {
-  color: var(--muted);
+  color: #475569;
   font-size: 12px;
   font-weight: 800;
   white-space: nowrap;

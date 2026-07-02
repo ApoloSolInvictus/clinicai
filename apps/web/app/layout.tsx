@@ -6,7 +6,8 @@ const siteName = "OpenClinic";
 const siteTitle = "OpenClinic | Plataforma de medicina digital para clínicas";
 const siteDescription =
   "OpenClinic conecta agenda, pacientes, caja, reportes médicos por voz y automatización local segura para clínicas modernas.";
-const socialImage = "/images/openclinic-social-preview.png";
+const socialImage = "/images/openclinic-social-preview-whatsapp.jpg";
+const socialImageUrl = `${siteUrl}${socialImage}`;
 
 export const metadata: Metadata = {
   metadataBase: new URL(siteUrl),
@@ -43,11 +44,11 @@ export const metadata: Metadata = {
     description: siteDescription,
     images: [
       {
-        url: socialImage,
+        url: socialImageUrl,
         width: 1200,
         height: 630,
         alt: "OpenClinic, plataforma de inteligencia clínica y medicina digital",
-        type: "image/png"
+        type: "image/jpeg"
       }
     ]
   },
@@ -55,7 +56,7 @@ export const metadata: Metadata = {
     card: "summary_large_image",
     title: siteTitle,
     description: siteDescription,
-    images: [socialImage]
+    images: [socialImageUrl]
   },
   robots: {
     index: true,
@@ -94,7 +95,7 @@ const structuredData = {
       name: siteName,
       url: siteUrl,
       logo: `${siteUrl}/icon-512.png`,
-      image: `${siteUrl}${socialImage}`
+      image: socialImageUrl
     },
     {
       "@type": "WebSite",
@@ -111,7 +112,7 @@ const structuredData = {
       "@id": `${siteUrl}/#software`,
       name: siteName,
       url: siteUrl,
-      image: `${siteUrl}${socialImage}`,
+      image: socialImageUrl,
       applicationCategory: "HealthApplication",
       operatingSystem: "Web",
       inLanguage: "es",
