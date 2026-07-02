@@ -1037,6 +1037,12 @@ h1 {
   padding-right: 4px;
 }
 
+.radiology-upload-list .tag {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
 .patient-module {
   display: grid;
   gap: 14px;

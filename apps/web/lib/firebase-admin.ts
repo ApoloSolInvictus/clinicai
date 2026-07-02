@@ -26,6 +26,10 @@ function getPrivateKey() {
   return process.env.FIREBASE_PRIVATE_KEY?.replace(/\\n/g, "\n");
 }
 
+function getStorageBucketName() {
+  return (process.env.FIREBASE_STORAGE_BUCKET ?? process.env.NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET ?? "").replace(/^gs:\/\//, "");
+}
+
 let firestoreSettingsApplied = false;
 
 async function getAdminApp() {
@@ -36,12 +40,14 @@ async function getAdminApp() {
   const { cert, getApps, initializeApp } = await import("firebase-admin/app");
 
   if (!getApps().length) {
+    const storageBucket = getStorageBucketName();
     return initializeApp({
       credential: cert({
         projectId: process.env.FIREBASE_PROJECT_ID,
         clientEmail: process.env.FIREBASE_CLIENT_EMAIL,
         privateKey: getPrivateKey()
-      })
+      }),
+      ...(storageBucket ? { storageBucket } : {})
     });
   }
 
@@ -61,6 +67,16 @@ export async function getAdminFirestore() {
     firestoreSettingsApplied = true;
   }
   return firestore;
+}
+
+export async function getAdminStorageBucket() {
+  const bucketName = getStorageBucketName();
+  if (!bucketName) {
+    throw new Error("Firebase Storage no esta configurado. Agrega FIREBASE_STORAGE_BUCKET o NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET.");
+  }
+
+  const [{ getStorage }, app] = await Promise.all([import("firebase-admin/storage"), getAdminApp()]);
+  return getStorage(app).bucket(bucketName);
 }
 
 function stringArrayFromClaim(value: unknown) {

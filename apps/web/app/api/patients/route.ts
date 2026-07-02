@@ -16,7 +16,7 @@ const reportSchema = z.object({
   summary: z.string().max(2000).default("Borrador pendiente de revision medica."),
   prescription: z.string().max(2000).default(""),
   nextAppointment: z.string().default(""),
-  medicalImages: z.array(z.string().min(1).max(180)).default([]),
+  medicalImages: z.array(z.string().min(1).max(1600)).default([]),
   signedByDoctor: z.string().max(180).default(""),
   deliveryChannels: z.array(channelSchema).default([])
 });

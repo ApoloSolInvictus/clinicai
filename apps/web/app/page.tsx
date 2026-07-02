@@ -132,6 +132,14 @@ type RadiologyAnalysisDraft = {
   receivedAt: string;
 };
 
+type RadiologyUploadedFile = {
+  name: string;
+  url: string;
+  path: string;
+  contentType: string;
+  size: number;
+};
+
 type OutboxTotals = {
   total: number;
   email: number;
@@ -574,6 +582,21 @@ function getDefaultRadiologyPrompt(language: RadiologyLanguage) {
 function appendReportBlock(current: string, block: string) {
   const trimmed = current.trim();
   return trimmed ? `${trimmed}\n\n${block}` : block;
+}
+
+function formatFileSize(bytes: number) {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 KB";
+  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}
+
+function uniqueRadiologyUrls(files: RadiologyUploadedFile[], text: string) {
+  return Array.from(
+    new Set([
+      ...files.map((file) => file.url),
+      ...splitList(text).filter((item) => item.startsWith("https://"))
+    ])
+  );
 }
 
 function formatRadiologyBlock(result: RadiologyAnalysisDraft) {
@@ -1712,6 +1735,63 @@ export default function Home() {
     }
   }
 
+  async function uploadRadiologyFilesForReport(input: {
+    patient: PatientRecord;
+    report: PatientReport;
+    files: File[];
+  }) {
+    if (input.files.length === 0) return [];
+
+    setBusy(true);
+    try {
+      const formData = new FormData();
+      formData.append("clinicId", clinicId);
+      formData.append("patientId", input.patient.id);
+      if (input.report.id !== newDictationReportId) {
+        formData.append("reportId", input.report.id);
+      }
+      input.files.forEach((file) => formData.append("files", file));
+
+      const response = await fetch("/api/radiology/uploads", {
+        method: "POST",
+        headers: await session.getAuthHeaders(),
+        body: formData
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        throw new Error(typeof payload?.error === "string" ? payload.error : "No se pudieron subir los archivos.");
+      }
+
+      const uploaded = Array.isArray(payload?.uploaded) ? (payload.uploaded as RadiologyUploadedFile[]) : [];
+      setExecution({
+        status: "completed",
+        title: "Radiologia subida",
+        message: `${uploaded.length} archivo(s) agregado(s) al borrador medico de ${input.patient.name}.`,
+        intent: "historial",
+        forwarded: false,
+        source: "Firebase Storage",
+        taskId: input.report.id,
+        updatedAt: new Date().toISOString()
+      });
+      setResult(JSON.stringify({ uploaded, attachedToReport: payload?.attachedToReport, warning: payload?.warning }, null, 2));
+      return uploaded;
+    } catch (error) {
+      setExecution({
+        status: "failed",
+        title: "No se pudo subir radiologia",
+        message: error instanceof Error ? error.message : "No se pudieron subir los archivos.",
+        intent: "historial",
+        forwarded: false,
+        source: "Firebase Storage",
+        updatedAt: new Date().toISOString()
+      });
+      setResult(error instanceof Error ? error.message : "No se pudieron subir los archivos.");
+      return undefined;
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function prepareAppointmentReminders(appointment: AppointmentRecord) {
     const patient = clinicPatients.find((item) => item.id === appointment.patientId);
     const service = clinicServices.find((item) => item.id === appointment.serviceId);
@@ -2152,6 +2232,7 @@ export default function Home() {
                 onSaveMedicalDictation={saveMedicalDictation}
                 onReviewMedicalDictation={reviewMedicalDictation}
                 onAnalyzeRadiology={analyzeRadiologyForReport}
+                onUploadRadiologyFiles={uploadRadiologyFilesForReport}
               />
             ) : null}
             {activeModule === "servicios" ? (
@@ -3814,7 +3895,8 @@ function DoctorsModule({
   onApproveReport,
   onSaveMedicalDictation,
   onReviewMedicalDictation,
-  onAnalyzeRadiology
+  onAnalyzeRadiology,
+  onUploadRadiologyFiles
 }: {
   staff: StaffMember[];
   schedules: DoctorSchedule[];
@@ -3858,6 +3940,11 @@ function DoctorsModule({
     message: string;
     language: RadiologyLanguage;
   }) => Promise<RadiologyAnalysisDraft | undefined>;
+  onUploadRadiologyFiles: (input: {
+    patient: PatientRecord;
+    report: PatientReport;
+    files: File[];
+  }) => Promise<RadiologyUploadedFile[] | undefined>;
 }) {
   const doctors = staff.filter((member) => member.role === "medico");
   const [mode, setMode] = useState<"existing" | "new">("existing");
@@ -4336,6 +4423,7 @@ function DoctorsModule({
                 }
                 onReview={onReviewMedicalDictation}
                 onAnalyzeRadiology={onAnalyzeRadiology}
+                onUploadRadiologyFiles={onUploadRadiologyFiles}
               />
 
               <div className="report-reader-panel medical-report-approval">
@@ -4491,7 +4579,8 @@ function MedicalDictationPanel({
   busy,
   onSave,
   onReview,
-  onAnalyzeRadiology
+  onAnalyzeRadiology,
+  onUploadRadiologyFiles
 }: {
   patient: PatientRecord;
   report: PatientReport;
@@ -4524,6 +4613,11 @@ function MedicalDictationPanel({
     message: string;
     language: RadiologyLanguage;
   }) => Promise<RadiologyAnalysisDraft | undefined>;
+  onUploadRadiologyFiles: (input: {
+    patient: PatientRecord;
+    report: PatientReport;
+    files: File[];
+  }) => Promise<RadiologyUploadedFile[] | undefined>;
 }) {
   const [speechSupport, setSpeechSupport] = useState<"checking" | "supported" | "unsupported">("checking");
   const [listening, setListening] = useState(false);
@@ -4531,6 +4625,8 @@ function MedicalDictationPanel({
   const [interimText, setInterimText] = useState("");
   const [dictationError, setDictationError] = useState("");
   const [radiologyStatus, setRadiologyStatus] = useState("");
+  const [radiologyFiles, setRadiologyFiles] = useState<File[]>([]);
+  const [uploadedRadiologyFiles, setUploadedRadiologyFiles] = useState<RadiologyUploadedFile[]>([]);
   const [radiologyDraft, setRadiologyDraft] = useState({
     imageUrl: findFirstHttpsUrl(report.medicalImages.join(", ")),
     message: getDefaultRadiologyPrompt("es" as RadiologyLanguage),
@@ -4545,6 +4641,7 @@ function MedicalDictationPanel({
   });
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const dictationTargetRef = useRef(dictationTarget);
+  const radiologyInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     setSpeechSupport(window.SpeechRecognition || window.webkitSpeechRecognition ? "supported" : "unsupported");
@@ -4565,6 +4662,11 @@ function MedicalDictationPanel({
     setInterimText("");
     setDictationError("");
     setRadiologyStatus("");
+    setRadiologyFiles([]);
+    setUploadedRadiologyFiles([]);
+    if (radiologyInputRef.current) {
+      radiologyInputRef.current.value = "";
+    }
     setRadiologyDraft({
       imageUrl: findFirstHttpsUrl(report.medicalImages.join(", ")),
       message: getDefaultRadiologyPrompt("es"),
@@ -4669,6 +4771,54 @@ function MedicalDictationPanel({
     });
   }
 
+  function appendRadiologyResult(result: RadiologyAnalysisDraft) {
+    const block = formatRadiologyBlock(result);
+    setDraft((current) => {
+      const imageRefs = splitList(current.medicalImagesText);
+      const nextImages = imageRefs.includes(result.imageUrl) ? imageRefs : [...imageRefs, result.imageUrl];
+      return {
+        ...current,
+        summary: appendReportBlock(current.summary, block),
+        medicalImagesText: nextImages.join(", ")
+      };
+    });
+  }
+
+  async function uploadRadiologyFiles() {
+    if (radiologyFiles.length === 0) {
+      setRadiologyStatus("Selecciona al menos un JPG o PDF para subir.");
+      return;
+    }
+
+    setRadiologyStatus("Subiendo archivos de radiologia...");
+    const uploaded = await onUploadRadiologyFiles({
+      patient,
+      report,
+      files: radiologyFiles
+    });
+    if (!uploaded || uploaded.length === 0) {
+      setRadiologyStatus("No se subieron archivos de radiologia.");
+      return;
+    }
+
+    setUploadedRadiologyFiles((current) => {
+      const byUrl = new Map(current.map((file) => [file.url, file]));
+      uploaded.forEach((file) => byUrl.set(file.url, file));
+      return Array.from(byUrl.values());
+    });
+    setDraft((current) => {
+      const currentImages = splitList(current.medicalImagesText);
+      const nextImages = Array.from(new Set([...currentImages, ...uploaded.map((file) => file.url)]));
+      return { ...current, medicalImagesText: nextImages.join(", ") };
+    });
+    setRadiologyDraft((current) => ({ ...current, imageUrl: uploaded[0]?.url ?? current.imageUrl }));
+    setRadiologyFiles([]);
+    if (radiologyInputRef.current) {
+      radiologyInputRef.current.value = "";
+    }
+    setRadiologyStatus(`${uploaded.length} archivo(s) subidos y agregados al borrador.`);
+  }
+
   async function analyzeRadiologyImage() {
     const imageUrl = radiologyDraft.imageUrl.trim() || findFirstHttpsUrl(draft.medicalImagesText);
     const message = radiologyDraft.message.trim() || getDefaultRadiologyPrompt(radiologyDraft.language);
@@ -4691,24 +4841,47 @@ function MedicalDictationPanel({
       return;
     }
 
-    const block = formatRadiologyBlock(result);
-    setDraft((current) => {
-      const imageRefs = splitList(current.medicalImagesText);
-      const nextImages = imageRefs.includes(imageUrl) ? imageRefs : [...imageRefs, imageUrl];
-      return {
-        ...current,
-        summary: appendReportBlock(current.summary, block),
-        medicalImagesText: nextImages.join(", ")
-      };
-    });
+    appendRadiologyResult(result);
     setRadiologyDraft((current) => ({ ...current, imageUrl, message }));
     setRadiologyStatus("Borrador IA agregado al reporte. Revisa, corrige y guarda el dictado antes de aprobar.");
+  }
+
+  async function analyzeAllRadiologyImages() {
+    const urls = uniqueRadiologyUrls(uploadedRadiologyFiles, draft.medicalImagesText);
+    if (urls.length === 0) {
+      setRadiologyStatus("Sube o agrega al menos una URL HTTPS de radiologia.");
+      return;
+    }
+
+    let completed = 0;
+    for (let index = 0; index < urls.length; index += 1) {
+      const imageUrl = urls[index];
+      setRadiologyStatus(`Analizando adjunto ${index + 1} de ${urls.length}...`);
+      const result = await onAnalyzeRadiology({
+        patient,
+        report,
+        imageUrl,
+        message: radiologyDraft.message.trim() || getDefaultRadiologyPrompt(radiologyDraft.language),
+        language: radiologyDraft.language
+      });
+      if (result) {
+        appendRadiologyResult(result);
+        completed += 1;
+      }
+    }
+
+    setRadiologyStatus(
+      completed > 0
+        ? `${completed} borrador(es) IA agregados al reporte. Revisa, corrige y guarda el dictado.`
+        : "No se pudo completar el analisis de los adjuntos."
+    );
   }
 
   const canUseMicrophone = speechSupport === "supported";
   const summaryReady = draft.summary.trim().length >= 8;
   const radiologyImageUrl = radiologyDraft.imageUrl.trim() || findFirstHttpsUrl(draft.medicalImagesText);
   const radiologyReady = radiologyImageUrl.startsWith("https://");
+  const radiologyUrls = uniqueRadiologyUrls(uploadedRadiologyFiles, draft.medicalImagesText);
 
   return (
     <div className="dictation-panel">
@@ -4822,6 +4995,38 @@ function MedicalDictationPanel({
           </span>
         </div>
 
+        <div className="field">
+          <label htmlFor="radiology-upload">Subir JPG o PDF</label>
+          <input
+            id="radiology-upload"
+            ref={radiologyInputRef}
+            type="file"
+            accept=".jpg,.jpeg,.pdf,image/jpeg,application/pdf"
+            multiple
+            onChange={(event) => setRadiologyFiles(Array.from(event.target.files ?? []))}
+          />
+        </div>
+
+        {radiologyFiles.length > 0 ? (
+          <div className="tag-row radiology-upload-list">
+            {radiologyFiles.map((file) => (
+              <span className="tag" key={`${file.name}-${file.size}`}>
+                {file.name} · {formatFileSize(file.size)}
+              </span>
+            ))}
+          </div>
+        ) : null}
+
+        {uploadedRadiologyFiles.length > 0 ? (
+          <div className="tag-row radiology-upload-list">
+            {uploadedRadiologyFiles.map((file) => (
+              <span className="tag" key={file.url}>
+                {file.name} · {formatFileSize(file.size)}
+              </span>
+            ))}
+          </div>
+        ) : null}
+
         <div className="field-grid">
           <div className="field">
             <label htmlFor="radiology-image-url">URL HTTPS de radiografia</label>
@@ -4864,6 +5069,10 @@ function MedicalDictationPanel({
         {radiologyStatus ? <div className="dictation-live"><p>{radiologyStatus}</p></div> : null}
 
         <div className="button-row">
+          <button className="btn" type="button" onClick={uploadRadiologyFiles} disabled={busy || radiologyFiles.length === 0}>
+            <FilePlus2 size={18} />
+            {busy ? "Subiendo" : "Subir JPG/PDF"}
+          </button>
           <button
             className="btn"
             type="button"
@@ -4876,6 +5085,10 @@ function MedicalDictationPanel({
           <button className="btn primary" type="button" onClick={analyzeRadiologyImage} disabled={busy || !radiologyReady}>
             <Bot size={18} />
             {busy ? "Analizando" : "Analizar radiografia"}
+          </button>
+          <button className="btn" type="button" onClick={analyzeAllRadiologyImages} disabled={busy || radiologyUrls.length === 0}>
+            <Bot size={18} />
+            Analizar adjuntos
           </button>
         </div>
       </div>

@@ -16,7 +16,7 @@ const dictationSchema = approvalSchema.extend({
   summary: z.string().min(8).max(8000),
   prescription: z.string().max(5000).default(""),
   nextAppointment: z.string().max(120).default(""),
-  medicalImages: z.array(z.string().max(240)).default([])
+  medicalImages: z.array(z.string().max(1600)).default([])
 });
 
 export async function POST(request: Request) {
