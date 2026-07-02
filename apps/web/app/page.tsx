@@ -46,7 +46,8 @@ import {
 import type { LucideIcon } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
-import { getDownloadURL, ref, uploadBytes } from "firebase/storage";
+import { getDownloadURL, ref, uploadBytesResumable } from "firebase/storage";
+import type { UploadTaskSnapshot } from "firebase/storage";
 import type {
   AppointmentRecord,
   AutomationTemplate,
@@ -1842,19 +1843,34 @@ export default function Home() {
           `${Date.now()}-${makeStorageId().slice(0, 8)}-${safeName}`
         ].join("/");
         const storageRef = ref(storage, path);
-        const snapshot = await withTimeout(
-          uploadBytes(storageRef, file, {
-            contentType,
-            customMetadata: {
-              clinicId,
-              patientId: input.patient.id,
-              reportId: input.report.id === newDictationReportId ? "" : input.report.id,
-              originalName: file.name
+        const uploadTask = uploadBytesResumable(storageRef, file, {
+          contentType,
+          customMetadata: {
+            clinicId,
+            patientId: input.patient.id,
+            reportId: input.report.id === newDictationReportId ? "" : input.report.id,
+            originalName: file.name
+          }
+        });
+        const snapshot = await new Promise<UploadTaskSnapshot>((resolve, reject) => {
+          const timeoutId = setTimeout(() => {
+            uploadTask.cancel();
+            reject(new Error(`Firebase Storage no termino de subir ${file.name} en 5 minutos. Intenta con una imagen mas liviana o una red mas estable.`));
+          }, 300_000);
+
+          uploadTask.on(
+            "state_changed",
+            undefined,
+            (error) => {
+              clearTimeout(timeoutId);
+              reject(error);
+            },
+            () => {
+              clearTimeout(timeoutId);
+              resolve(uploadTask.snapshot);
             }
-          }),
-          60_000,
-          `Firebase Storage no termino de subir ${file.name} en 60 segundos.`
-        );
+          );
+        });
         const url = await withTimeout(getDownloadURL(snapshot.ref), 20_000, `Firebase Storage no devolvio URL para ${file.name}.`);
         uploaded.push({
           name: file.name,
@@ -4944,7 +4960,7 @@ function MedicalDictationPanel({
         medicalImagesText: currentImages.join(", ")
       };
       setDraft(nextDraft);
-      setRadiologyStatus("Subiendo archivos de radiologia a Firebase Storage...");
+      setRadiologyStatus("Subiendo archivos de radiologia a Firebase Storage; puede tardar varios minutos si la imagen es pesada...");
       const uploadResult = await onUploadRadiologyFiles({
         patient,
         report,
@@ -5278,7 +5294,7 @@ function MedicalDictationPanel({
         <div className="button-row">
           <button className="btn" type="button" onClick={uploadRadiologyFiles} disabled={radiologyBusy || radiologyFiles.length === 0}>
             <FilePlus2 size={18} />
-            {radiologyBusy ? "Procesando" : "Subir JPG/PDF"}
+            {radiologyBusy ? "Subiendo" : "Subir JPG/PDF"}
           </button>
           <button
             className="btn"
