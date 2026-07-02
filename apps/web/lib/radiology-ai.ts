@@ -152,6 +152,11 @@ export async function analyzeRadiologyImage(input: {
     if (error instanceof Error && error.name === "AbortError") {
       throw new Error("RapidAPI no respondio antes del tiempo limite configurado.");
     }
+    if (error instanceof TypeError && error.message.toLowerCase().includes("fetch")) {
+      throw new Error(
+        "No se pudo conectar con RapidAPI. Revisa RAPIDAPI_HOST, RAPIDAPI_KEY y que la URL del archivo sea publica HTTPS; si es PDF, el proveedor podria requerir JPG."
+      );
+    }
     throw error;
   } finally {
     clearTimeout(timeout);

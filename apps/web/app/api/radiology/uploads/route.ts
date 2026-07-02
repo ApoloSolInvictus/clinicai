@@ -104,49 +104,59 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "No se encontro el reporte medico indicado para este paciente." }, { status: 404 });
   }
 
-  const bucket = await getAdminStorageBucket();
   const uploaded: UploadedRadiologyFile[] = [];
-  const timestamp = Date.now();
+  try {
+    const bucket = await getAdminStorageBucket();
+    const timestamp = Date.now();
 
-  for (const file of files) {
-    const contentType = getContentType(file);
-    const extension = acceptedTypes.get(contentType) ?? "bin";
-    const token = randomUUID();
-    const filename = sanitizeFilename(file.name);
-    const storagePath = [
-      "openclinic",
-      clinicId,
-      "patients",
-      patientId,
-      "reports",
-      report?.id ?? "draft",
-      "radiology",
-      `${timestamp}-${randomUUID().slice(0, 8)}-${filename.endsWith(`.${extension}`) ? filename : `${filename}.${extension}`}`
-    ].join("/");
+    for (const file of files) {
+      const contentType = getContentType(file);
+      const extension = acceptedTypes.get(contentType) ?? "bin";
+      const token = randomUUID();
+      const filename = sanitizeFilename(file.name);
+      const storagePath = [
+        "openclinic",
+        clinicId,
+        "patients",
+        patientId,
+        "reports",
+        report?.id ?? "draft",
+        "radiology",
+        `${timestamp}-${randomUUID().slice(0, 8)}-${filename.endsWith(`.${extension}`) ? filename : `${filename}.${extension}`}`
+      ].join("/");
 
-    const storageFile = bucket.file(storagePath);
-    await storageFile.save(Buffer.from(await file.arrayBuffer()), {
-      resumable: false,
-      metadata: {
-        contentType,
-        cacheControl: "private, max-age=0, no-transform",
+      const storageFile = bucket.file(storagePath);
+      await storageFile.save(Buffer.from(await file.arrayBuffer()), {
+        resumable: false,
         metadata: {
-          firebaseStorageDownloadTokens: token,
-          originalName: file.name,
-          clinicId,
-          patientId,
-          reportId: report?.id ?? ""
+          contentType,
+          cacheControl: "private, max-age=0, no-transform",
+          metadata: {
+            firebaseStorageDownloadTokens: token,
+            originalName: file.name,
+            clinicId,
+            patientId,
+            reportId: report?.id ?? ""
+          }
         }
-      }
-    });
+      });
 
-    uploaded.push({
-      name: file.name,
-      url: buildDownloadUrl(bucket.name, storagePath, token),
-      path: storagePath,
-      contentType,
-      size: file.size
-    });
+      uploaded.push({
+        name: file.name,
+        url: buildDownloadUrl(bucket.name, storagePath, token),
+        path: storagePath,
+        contentType,
+        size: file.size
+      });
+    }
+  } catch (error) {
+    return NextResponse.json(
+      {
+        error: error instanceof Error ? error.message : "No se pudieron guardar los archivos en Firebase Storage.",
+        hint: "Confirma FIREBASE_STORAGE_BUCKET/NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET en Vercel y que el service account tenga permisos de Storage."
+      },
+      { status: 502 }
+    );
   }
 
   if (report) {

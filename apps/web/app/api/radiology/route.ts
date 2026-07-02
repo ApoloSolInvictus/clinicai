@@ -5,6 +5,9 @@ import { canAccessClinic, requireAuthenticatedUser } from "@/lib/firebase-admin"
 import { analyzeRadiologyImage, getDefaultRadiologyMessage } from "@/lib/radiology-ai";
 
 export const runtime = "nodejs";
+export const maxDuration = 60;
+
+const defaultRadiologyLanguage = process.env.RADIOLOGY_DEFAULT_LANGUAGE === "es" ? "es" : "en";
 
 const radiologySchema = z.object({
   clinicId: z.string().min(1),
@@ -15,7 +18,7 @@ const radiologySchema = z.object({
     .url()
     .refine((value) => value.startsWith("https://"), "La radiografia debe venir desde una URL publica HTTPS."),
   message: z.string().min(6).max(900).optional(),
-  language: z.enum(["es", "en"]).default("es")
+  language: z.enum(["es", "en"]).default(defaultRadiologyLanguage)
 });
 
 export async function POST(request: Request) {
