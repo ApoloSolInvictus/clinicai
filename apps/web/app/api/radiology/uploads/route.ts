@@ -4,7 +4,7 @@ import { z } from "zod";
 import type { PatientReport } from "@/lib/data";
 import { addEvent, getState, getStateForAccess, hydrateState, persistState } from "@/lib/data";
 import type { AuthenticatedUser } from "@/lib/firebase-admin";
-import { canAccessClinic, getAdminStorageBucket, requireAuthenticatedUser } from "@/lib/firebase-admin";
+import { canAccessClinic, getAdminFirestore, getAdminStorageBucket, requireAuthenticatedUser } from "@/lib/firebase-admin";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
@@ -61,9 +61,20 @@ function getUploadLimitBytes() {
 }
 
 function getInlineUploadLimitBytes() {
-  const configured = Number(process.env.RADIOLOGY_INLINE_UPLOAD_MAX_MB ?? 2);
-  const megabytes = Number.isFinite(configured) && configured > 0 ? configured : 2;
+  const configured = Number(process.env.RADIOLOGY_INLINE_UPLOAD_MAX_MB ?? 0.5);
+  const megabytes = Number.isFinite(configured) && configured > 0 ? configured : 0.5;
   return megabytes * 1024 * 1024;
+}
+
+function radiologyFileCollectionName() {
+  return process.env.OPENCLINIC_RADIOLOGY_FILE_COLLECTION || "openclinic-radiology-files";
+}
+
+function getPublicOrigin(request: Request) {
+  const url = new URL(request.url);
+  const forwardedHost = request.headers.get("x-forwarded-host") ?? request.headers.get("host");
+  const forwardedProto = request.headers.get("x-forwarded-proto") ?? url.protocol.replace(":", "") ?? "https";
+  return forwardedHost ? `${forwardedProto}://${forwardedHost}` : url.origin;
 }
 
 function getFormString(formData: FormData, key: string) {
@@ -197,6 +208,72 @@ async function saveServerFilesToStorage(input: {
   return { ok: true as const, uploaded };
 }
 
+async function saveInlineFilesToFirestore(input: {
+  clinicId: string;
+  patientId: string;
+  reportId?: string;
+  files: ServerRadiologyFile[];
+  origin: string;
+}) {
+  await hydrateState();
+  const state = getState();
+  const patient = state.patients.find((item) => item.id === input.patientId && item.clinicId === input.clinicId);
+  if (!patient) {
+    return { ok: false as const, response: NextResponse.json({ error: "No se encontro el paciente para esta clinica." }, { status: 404 }) };
+  }
+
+  const shouldAttachToReport = input.reportId && !input.reportId.startsWith("__");
+  const report = shouldAttachToReport ? patient.reports.find((item) => item.id === input.reportId) : undefined;
+  if (shouldAttachToReport && !report) {
+    return { ok: false as const, response: NextResponse.json({ error: "No se encontro el reporte medico indicado para este paciente." }, { status: 404 }) };
+  }
+
+  try {
+    const firestore = await getAdminFirestore();
+    const collection = firestore.collection(radiologyFileCollectionName());
+    const uploaded: UploadedRadiologyFile[] = [];
+    const createdAt = new Date().toISOString();
+
+    for (const file of input.files) {
+      const fileId = `rad-${Date.now()}-${randomUUID().slice(0, 12)}`;
+      const token = randomUUID();
+      const path = `${radiologyFileCollectionName()}/${fileId}`;
+      await collection.doc(fileId).set({
+        clinicId: input.clinicId,
+        patientId: input.patientId,
+        reportId: report?.id ?? "",
+        name: file.name,
+        contentType: file.contentType,
+        size: file.size,
+        token,
+        dataBase64: file.buffer.toString("base64"),
+        createdAt
+      });
+
+      uploaded.push({
+        name: file.name,
+        url: `${input.origin}/api/radiology/files/${encodeURIComponent(fileId)}?token=${encodeURIComponent(token)}`,
+        path,
+        contentType: file.contentType,
+        size: file.size
+      });
+    }
+
+    return { ok: true as const, uploaded };
+  } catch (error) {
+    return {
+      ok: false as const,
+      response: NextResponse.json(
+        {
+          error: error instanceof Error ? error.message : "No se pudieron guardar los archivos de radiologia en Firestore.",
+          hint: "La subida pequena usa Firestore como respaldo; confirma permisos del service account para Cloud Firestore."
+        },
+        { status: 502 }
+      )
+    };
+  }
+}
+
 async function attachUploads(input: z.infer<typeof attachUploadSchema>, access: AuthenticatedUser) {
   const state = getState();
   const patient = state.patients.find((item) => item.id === input.patientId && item.clinicId === input.clinicId);
@@ -249,7 +326,7 @@ function decodeInlineFile(dataBase64: string) {
   return Buffer.from(encoded, "base64");
 }
 
-async function handleInlineJsonUpload(input: z.infer<typeof inlineUploadSchema>, access: AuthenticatedUser) {
+async function handleInlineJsonUpload(input: z.infer<typeof inlineUploadSchema>, access: AuthenticatedUser, request: Request) {
   if (!canAccessClinic(access, input.clinicId)) {
     return NextResponse.json({ error: "No tienes acceso a esta clinica." }, { status: 403 });
   }
@@ -292,11 +369,12 @@ async function handleInlineJsonUpload(input: z.infer<typeof inlineUploadSchema>,
     });
   }
 
-  const saved = await saveServerFilesToStorage({
+  const saved = await saveInlineFilesToFirestore({
     clinicId: input.clinicId,
     patientId: input.patientId,
     reportId: input.reportId,
-    files
+    files,
+    origin: getPublicOrigin(request)
   });
   if (!saved.ok) return saved.response;
 
@@ -318,7 +396,7 @@ async function handleJsonUpload(request: Request, access: AuthenticatedUser) {
 
   const inlineParsed = inlineUploadSchema.safeParse(body);
   if (inlineParsed.success) {
-    return handleInlineJsonUpload(inlineParsed.data, access);
+    return handleInlineJsonUpload(inlineParsed.data, access, request);
   }
 
   const parsed = attachUploadSchema.safeParse(body);

@@ -1829,7 +1829,7 @@ export default function Home() {
 
     try {
       const maxBytes = 8 * 1024 * 1024;
-      const inlineUploadLimitBytes = 2_000_000;
+      const inlineUploadLimitBytes = 500_000;
       const serverUploadLimitBytes = 3_500_000;
       const totalBytes = input.files.reduce((sum, file) => sum + file.size, 0);
       for (const file of input.files) {
