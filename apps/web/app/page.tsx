@@ -119,6 +119,18 @@ type ExecutionState = {
 };
 
 type PatientChannel = "email" | "whatsapp";
+type RadiologyLanguage = "es" | "en";
+
+type RadiologyAnalysisDraft = {
+  ok: true;
+  provider: string;
+  imageUrl: string;
+  message: string;
+  language: RadiologyLanguage;
+  analysis: string;
+  raw?: unknown;
+  receivedAt: string;
+};
 
 type OutboxTotals = {
   total: number;
@@ -540,6 +552,42 @@ function splitList(value: string) {
     .split(",")
     .map((item) => item.trim())
     .filter(Boolean);
+}
+
+function findFirstHttpsUrl(value: string) {
+  return (
+    value
+      .split(/[,\s]+/)
+      .map((item) => item.trim())
+      .find((item) => item.startsWith("https://")) ?? ""
+  );
+}
+
+function getDefaultRadiologyPrompt(language: RadiologyLanguage) {
+  if (language === "en") {
+    return "Check this X-ray for pneumonia, lung abnormalities, fractures or urgent radiological findings. Return findings, impression and limitations for physician review.";
+  }
+
+  return "Analiza esta radiografia para detectar signos de neumonia, anormalidades pulmonares, fracturas u otros hallazgos urgentes. Devuelve hallazgos, impresion y limitaciones para revision medica.";
+}
+
+function appendReportBlock(current: string, block: string) {
+  const trimmed = current.trim();
+  return trimmed ? `${trimmed}\n\n${block}` : block;
+}
+
+function formatRadiologyBlock(result: RadiologyAnalysisDraft) {
+  const receivedAt = new Date(result.receivedAt).toLocaleString("es-CR");
+  return [
+    "Borrador IA radiologica - requiere revision medica",
+    `Fecha: ${receivedAt}`,
+    `Imagen: ${result.imageUrl}`,
+    `Pregunta clinica: ${result.message}`,
+    "",
+    result.analysis,
+    "",
+    "Nota: Este texto es apoyo de IA y no sustituye el criterio, firma ni aprobacion del medico tratante o radiologo."
+  ].join("\n");
 }
 
 function createEmptyPatient(clinicId: string): PatientRecord {
@@ -1604,6 +1652,66 @@ export default function Home() {
     });
   }
 
+  async function analyzeRadiologyForReport(input: {
+    patient: PatientRecord;
+    report: PatientReport;
+    imageUrl: string;
+    message: string;
+    language: RadiologyLanguage;
+  }) {
+    setBusy(true);
+    try {
+      const response = await fetch("/api/radiology", {
+        method: "POST",
+        headers: { "content-type": "application/json", ...(await session.getAuthHeaders()) },
+        body: JSON.stringify({
+          clinicId,
+          patientId: input.patient.id,
+          reportId: input.report.id === newDictationReportId ? undefined : input.report.id,
+          imageUrl: input.imageUrl,
+          message: input.message,
+          language: input.language
+        })
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        throw new Error(typeof payload?.error === "string" ? payload.error : "No se pudo analizar la radiografia.");
+      }
+
+      const result = payload?.result as RadiologyAnalysisDraft | undefined;
+      if (!result?.analysis) {
+        throw new Error("RapidAPI respondio sin un analisis radiologico interpretable.");
+      }
+
+      setExecution({
+        status: "completed",
+        title: "Analisis radiologico listo",
+        message: `Borrador IA generado para ${input.patient.name}; requiere revision medica antes de guardar, aprobar o enviar.`,
+        intent: "historial",
+        forwarded: false,
+        source: "RapidAPI Radiology",
+        taskId: input.report.id,
+        updatedAt: new Date().toISOString()
+      });
+      setResult(JSON.stringify({ radiology: result, warning: payload?.warning }, null, 2));
+      return result;
+    } catch (error) {
+      setExecution({
+        status: "failed",
+        title: "IA radiologica no pudo ejecutar",
+        message: error instanceof Error ? error.message : "No se pudo analizar la radiografia.",
+        intent: "historial",
+        forwarded: false,
+        source: "RapidAPI Radiology",
+        updatedAt: new Date().toISOString()
+      });
+      setResult(error instanceof Error ? error.message : "No se pudo analizar la radiografia.");
+      return undefined;
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function prepareAppointmentReminders(appointment: AppointmentRecord) {
     const patient = clinicPatients.find((item) => item.id === appointment.patientId);
     const service = clinicServices.find((item) => item.id === appointment.serviceId);
@@ -2043,6 +2151,7 @@ export default function Home() {
                 onApproveReport={approveReportAndPrepareDelivery}
                 onSaveMedicalDictation={saveMedicalDictation}
                 onReviewMedicalDictation={reviewMedicalDictation}
+                onAnalyzeRadiology={analyzeRadiologyForReport}
               />
             ) : null}
             {activeModule === "servicios" ? (
@@ -3704,7 +3813,8 @@ function DoctorsModule({
   onSaveDoctorProfile,
   onApproveReport,
   onSaveMedicalDictation,
-  onReviewMedicalDictation
+  onReviewMedicalDictation,
+  onAnalyzeRadiology
 }: {
   staff: StaffMember[];
   schedules: DoctorSchedule[];
@@ -3741,6 +3851,13 @@ function DoctorsModule({
     prescription: string;
     deliveryChannels: ("email" | "whatsapp")[];
   }) => void;
+  onAnalyzeRadiology: (input: {
+    patient: PatientRecord;
+    report: PatientReport;
+    imageUrl: string;
+    message: string;
+    language: RadiologyLanguage;
+  }) => Promise<RadiologyAnalysisDraft | undefined>;
 }) {
   const doctors = staff.filter((member) => member.role === "medico");
   const [mode, setMode] = useState<"existing" | "new">("existing");
@@ -4218,6 +4335,7 @@ function DoctorsModule({
                   })
                 }
                 onReview={onReviewMedicalDictation}
+                onAnalyzeRadiology={onAnalyzeRadiology}
               />
 
               <div className="report-reader-panel medical-report-approval">
@@ -4372,7 +4490,8 @@ function MedicalDictationPanel({
   deliveryChannels,
   busy,
   onSave,
-  onReview
+  onReview,
+  onAnalyzeRadiology
 }: {
   patient: PatientRecord;
   report: PatientReport;
@@ -4398,12 +4517,25 @@ function MedicalDictationPanel({
     prescription: string;
     deliveryChannels: ("email" | "whatsapp")[];
   }) => void;
+  onAnalyzeRadiology: (input: {
+    patient: PatientRecord;
+    report: PatientReport;
+    imageUrl: string;
+    message: string;
+    language: RadiologyLanguage;
+  }) => Promise<RadiologyAnalysisDraft | undefined>;
 }) {
   const [speechSupport, setSpeechSupport] = useState<"checking" | "supported" | "unsupported">("checking");
   const [listening, setListening] = useState(false);
   const [dictationTarget, setDictationTarget] = useState<"summary" | "prescription">("summary");
   const [interimText, setInterimText] = useState("");
   const [dictationError, setDictationError] = useState("");
+  const [radiologyStatus, setRadiologyStatus] = useState("");
+  const [radiologyDraft, setRadiologyDraft] = useState({
+    imageUrl: findFirstHttpsUrl(report.medicalImages.join(", ")),
+    message: getDefaultRadiologyPrompt("es" as RadiologyLanguage),
+    language: "es" as RadiologyLanguage
+  });
   const [draft, setDraft] = useState({
     title: report.title,
     summary: report.summary,
@@ -4432,6 +4564,12 @@ function MedicalDictationPanel({
     });
     setInterimText("");
     setDictationError("");
+    setRadiologyStatus("");
+    setRadiologyDraft({
+      imageUrl: findFirstHttpsUrl(report.medicalImages.join(", ")),
+      message: getDefaultRadiologyPrompt("es"),
+      language: "es"
+    });
     recognitionRef.current?.abort();
   }, [report.id, report.medicalImages, report.nextAppointment, report.prescription, report.summary, report.title]);
 
@@ -4531,8 +4669,46 @@ function MedicalDictationPanel({
     });
   }
 
+  async function analyzeRadiologyImage() {
+    const imageUrl = radiologyDraft.imageUrl.trim() || findFirstHttpsUrl(draft.medicalImagesText);
+    const message = radiologyDraft.message.trim() || getDefaultRadiologyPrompt(radiologyDraft.language);
+    if (!imageUrl.startsWith("https://")) {
+      setRadiologyStatus("Agrega una URL publica HTTPS de la radiografia antes de analizar.");
+      return;
+    }
+
+    setRadiologyStatus("Analizando radiografia con IA...");
+    const result = await onAnalyzeRadiology({
+      patient,
+      report,
+      imageUrl,
+      message,
+      language: radiologyDraft.language
+    });
+
+    if (!result) {
+      setRadiologyStatus("No se pudo completar el analisis radiologico.");
+      return;
+    }
+
+    const block = formatRadiologyBlock(result);
+    setDraft((current) => {
+      const imageRefs = splitList(current.medicalImagesText);
+      const nextImages = imageRefs.includes(imageUrl) ? imageRefs : [...imageRefs, imageUrl];
+      return {
+        ...current,
+        summary: appendReportBlock(current.summary, block),
+        medicalImagesText: nextImages.join(", ")
+      };
+    });
+    setRadiologyDraft((current) => ({ ...current, imageUrl, message }));
+    setRadiologyStatus("Borrador IA agregado al reporte. Revisa, corrige y guarda el dictado antes de aprobar.");
+  }
+
   const canUseMicrophone = speechSupport === "supported";
   const summaryReady = draft.summary.trim().length >= 8;
+  const radiologyImageUrl = radiologyDraft.imageUrl.trim() || findFirstHttpsUrl(draft.medicalImagesText);
+  const radiologyReady = radiologyImageUrl.startsWith("https://");
 
   return (
     <div className="dictation-panel">
@@ -4633,6 +4809,75 @@ function MedicalDictationPanel({
           onChange={(event) => setDraft((current) => ({ ...current, medicalImagesText: event.target.value }))}
           placeholder="rx-torax.pdf, laboratorio.pdf"
         />
+      </div>
+
+      <div className="reader-block radiology-ai-block">
+        <div className="section-title-row">
+          <div>
+            <strong>IA radiologica RapidAPI</strong>
+            <p className="muted-text">Borrador auxiliar para revision medica.</p>
+          </div>
+          <span className={`status-chip ${radiologyReady ? "online" : "pendiente"}`}>
+            {radiologyReady ? "imagen lista" : "URL pendiente"}
+          </span>
+        </div>
+
+        <div className="field-grid">
+          <div className="field">
+            <label htmlFor="radiology-image-url">URL HTTPS de radiografia</label>
+            <input
+              id="radiology-image-url"
+              value={radiologyDraft.imageUrl}
+              onChange={(event) => setRadiologyDraft((current) => ({ ...current, imageUrl: event.target.value }))}
+              placeholder="https://..."
+            />
+          </div>
+          <div className="field">
+            <label htmlFor="radiology-language">Idioma</label>
+            <select
+              id="radiology-language"
+              value={radiologyDraft.language}
+              onChange={(event) => {
+                const language = event.target.value as RadiologyLanguage;
+                setRadiologyDraft((current) => ({
+                  ...current,
+                  language,
+                  message: current.message === getDefaultRadiologyPrompt(current.language) ? getDefaultRadiologyPrompt(language) : current.message
+                }));
+              }}
+            >
+              <option value="es">Espanol</option>
+              <option value="en">English</option>
+            </select>
+          </div>
+        </div>
+
+        <div className="field">
+          <label htmlFor="radiology-message">Pregunta clinica</label>
+          <textarea
+            id="radiology-message"
+            value={radiologyDraft.message}
+            onChange={(event) => setRadiologyDraft((current) => ({ ...current, message: event.target.value }))}
+          />
+        </div>
+
+        {radiologyStatus ? <div className="dictation-live"><p>{radiologyStatus}</p></div> : null}
+
+        <div className="button-row">
+          <button
+            className="btn"
+            type="button"
+            onClick={() => setRadiologyDraft((current) => ({ ...current, imageUrl: findFirstHttpsUrl(draft.medicalImagesText) }))}
+            disabled={busy || !findFirstHttpsUrl(draft.medicalImagesText)}
+          >
+            <FileText size={18} />
+            Usar adjunto
+          </button>
+          <button className="btn primary" type="button" onClick={analyzeRadiologyImage} disabled={busy || !radiologyReady}>
+            <Bot size={18} />
+            {busy ? "Analizando" : "Analizar radiografia"}
+          </button>
+        </div>
       </div>
 
       <div className="dictation-vocabulary">
