@@ -142,6 +142,13 @@ type RadiologyUploadedFile = {
   size: number;
 };
 
+type RadiologyUploadResult = {
+  uploaded: RadiologyUploadedFile[];
+  report?: PatientReport;
+  attachedToReport?: boolean;
+  warning?: string;
+};
+
 type OutboxTotals = {
   total: number;
   email: number;
@@ -1772,8 +1779,8 @@ export default function Home() {
     patient: PatientRecord;
     report: PatientReport;
     files: File[];
-  }) {
-    if (input.files.length === 0) return [];
+  }): Promise<RadiologyUploadResult | undefined> {
+    if (input.files.length === 0) return { uploaded: [] };
 
     setBusy(true);
     try {
@@ -1841,6 +1848,7 @@ export default function Home() {
       }
 
       const attached = Array.isArray(payload.uploaded) ? (payload.uploaded as RadiologyUploadedFile[]) : uploaded;
+      const savedReport = payload.report && typeof payload.report === "object" ? (payload.report as PatientReport) : undefined;
       if (payload.state) {
         setState(payload.state as CentralState);
       }
@@ -1854,8 +1862,13 @@ export default function Home() {
         taskId: input.report.id,
         updatedAt: new Date().toISOString()
       });
-      setResult(JSON.stringify({ uploaded: attached, attachedToReport: payload.attachedToReport, warning: payload.warning }, null, 2));
-      return attached;
+      setResult(JSON.stringify({ uploaded: attached, report: savedReport, attachedToReport: payload.attachedToReport, warning: payload.warning }, null, 2));
+      return {
+        uploaded: attached,
+        report: savedReport,
+        attachedToReport: typeof payload.attachedToReport === "boolean" ? payload.attachedToReport : undefined,
+        warning: typeof payload.warning === "string" ? payload.warning : undefined
+      };
     } catch (error) {
       setExecution({
         status: "failed",
@@ -4025,7 +4038,7 @@ function DoctorsModule({
     patient: PatientRecord;
     report: PatientReport;
     files: File[];
-  }) => Promise<RadiologyUploadedFile[] | undefined>;
+  }) => Promise<RadiologyUploadResult | undefined>;
 }) {
   const doctors = staff.filter((member) => member.role === "medico");
   const [mode, setMode] = useState<"existing" | "new">("existing");
@@ -4504,7 +4517,14 @@ function DoctorsModule({
                 }
                 onReview={onReviewMedicalDictation}
                 onAnalyzeRadiology={onAnalyzeRadiology}
-                onUploadRadiologyFiles={onUploadRadiologyFiles}
+                onUploadRadiologyFiles={(input) =>
+                  onUploadRadiologyFiles(input).then((result) => {
+                    if (result?.report?.id) {
+                      setSelectedReportId(result.report.id);
+                    }
+                    return result;
+                  })
+                }
               />
 
               <div className="report-reader-panel medical-report-approval">
@@ -4698,7 +4718,7 @@ function MedicalDictationPanel({
     patient: PatientRecord;
     report: PatientReport;
     files: File[];
-  }) => Promise<RadiologyUploadedFile[] | undefined>;
+  }) => Promise<RadiologyUploadResult | undefined>;
 }) {
   const [speechSupport, setSpeechSupport] = useState<"checking" | "supported" | "unsupported">("checking");
   const [listening, setListening] = useState(false);
@@ -4884,20 +4904,18 @@ function MedicalDictationPanel({
       medicalImagesText: currentImages.join(", ")
     };
     setDraft(nextDraft);
-    setRadiologyStatus("Preparando reporte del paciente...");
-    const savedBeforeUpload = await persistDraft(nextDraft);
-    const reportForUpload = savedBeforeUpload ?? report;
-
     setRadiologyStatus("Subiendo archivos de radiologia a Firebase Storage...");
-    const uploaded = await onUploadRadiologyFiles({
+    const uploadResult = await onUploadRadiologyFiles({
       patient,
-      report: reportForUpload,
+      report,
       files: radiologyFiles
     });
+    const uploaded = uploadResult?.uploaded ?? [];
     if (!uploaded || uploaded.length === 0) {
-      setRadiologyStatus("No se subieron archivos de radiologia.");
+      setRadiologyStatus("No se subieron archivos de radiologia. Revisa la trazabilidad para ver el error de Firebase Storage.");
       return;
     }
+    const reportForUpload = uploadResult?.report ?? report;
 
     setUploadedRadiologyFiles((current) => {
       const byUrl = new Map(current.map((file) => [file.url, file]));
