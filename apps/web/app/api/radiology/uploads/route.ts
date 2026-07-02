@@ -1,6 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { NextResponse } from "next/server";
+import { z } from "zod";
+import type { PatientReport } from "@/lib/data";
 import { addEvent, getState, getStateForAccess, hydrateState, persistState } from "@/lib/data";
+import type { AuthenticatedUser } from "@/lib/firebase-admin";
 import { canAccessClinic, getAdminStorageBucket, requireAuthenticatedUser } from "@/lib/firebase-admin";
 
 export const runtime = "nodejs";
@@ -10,7 +13,7 @@ type UploadedRadiologyFile = {
   name: string;
   url: string;
   path: string;
-  contentType: string;
+  contentType: "image/jpeg" | "application/pdf";
   size: number;
 };
 
@@ -18,6 +21,21 @@ const acceptedTypes = new Map([
   ["image/jpeg", "jpg"],
   ["application/pdf", "pdf"]
 ]);
+
+const uploadedFileSchema = z.object({
+  name: z.string().min(1).max(260),
+  url: z.string().url().refine((value) => value.startsWith("https://"), "URL HTTPS requerida."),
+  path: z.string().min(1).max(1200),
+  contentType: z.enum(["image/jpeg", "application/pdf"]),
+  size: z.number().int().nonnegative()
+});
+
+const attachUploadSchema = z.object({
+  clinicId: z.string().min(1),
+  patientId: z.string().min(1),
+  reportId: z.string().min(1).optional(),
+  uploaded: z.array(uploadedFileSchema).min(1).max(8)
+});
 
 function getUploadLimitBytes() {
   const configured = Number(process.env.RADIOLOGY_UPLOAD_MAX_FILE_MB ?? 8);
@@ -52,9 +70,94 @@ function buildDownloadUrl(bucketName: string, path: string, token: string) {
   return `https://firebasestorage.googleapis.com/v0/b/${encodeURIComponent(bucketName)}/o/${encodeURIComponent(path)}?alt=media&token=${token}`;
 }
 
-export async function POST(request: Request) {
-  const auth = await requireAuthenticatedUser(request);
-  if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
+function createRadiologyReport(patient: ReturnType<typeof getState>["patients"][number]): PatientReport {
+  return {
+    id: `rep-${Date.now()}-${Math.random().toString(16).slice(2)}`,
+    title: "Reporte radiologico",
+    type: "imagen",
+    status: "pendiente-aprobacion",
+    doctorName: patient.assignedDoctor || "Medico pendiente",
+    createdAt: new Date().toISOString(),
+    summary: "Adjuntos de radiologia cargados; pendiente de analisis IA y revision medica.",
+    prescription: "",
+    nextAppointment: patient.nextAppointment,
+    medicalImages: [],
+    signedByDoctor: "",
+    deliveryChannels: patient.communication.whatsapp ? ["email", "whatsapp"] : ["email"]
+  };
+}
+
+async function attachUploads(input: z.infer<typeof attachUploadSchema>, access: AuthenticatedUser) {
+  const state = getState();
+  const patient = state.patients.find((item) => item.id === input.patientId && item.clinicId === input.clinicId);
+  if (!patient) {
+    return { ok: false as const, response: NextResponse.json({ error: "No se encontro el paciente para esta clinica." }, { status: 404 }) };
+  }
+
+  const shouldAttachToReport = input.reportId && !input.reportId.startsWith("__");
+  let report = shouldAttachToReport ? patient.reports.find((item) => item.id === input.reportId) : undefined;
+  if (shouldAttachToReport && !report) {
+    return { ok: false as const, response: NextResponse.json({ error: "No se encontro el reporte medico indicado para este paciente." }, { status: 404 }) };
+  }
+
+  if (!report) {
+    report = createRadiologyReport(patient);
+    patient.reports.unshift(report);
+  }
+
+  const urls = input.uploaded.map((item) => item.url);
+  report.medicalImages = Array.from(new Set([...report.medicalImages, ...urls]));
+  report.status = "pendiente-aprobacion";
+  report.signedByDoctor = "";
+  delete report.approvedAt;
+  patient.doctorApprovalRequired = true;
+  patient.pendingDocuments = Array.from(new Set([...patient.pendingDocuments, report.type]));
+  patient.updatedAt = new Date().toISOString();
+  addEvent({
+    clinicId: input.clinicId,
+    type: "doctor.report.radiology_uploaded",
+    message: `${input.uploaded.length} archivo(s) de radiologia agregados al reporte de ${patient.name}.`
+  });
+  await persistState();
+
+  return {
+    ok: true as const,
+    response: NextResponse.json({
+      uploaded: input.uploaded,
+      attachedToReport: true,
+      report,
+      patient: { id: patient.id, name: patient.name, documentId: patient.documentId },
+      state: getStateForAccess(access),
+      warning: "Los archivos quedaron guardados en Firebase Storage y anexados al reporte medico del paciente."
+    })
+  };
+}
+
+async function handleJsonUpload(request: Request, access: AuthenticatedUser) {
+  const parsed = attachUploadSchema.safeParse(await request.json().catch(() => null));
+  if (!parsed.success) {
+    return NextResponse.json({ error: "Payload invalido", issues: parsed.error.flatten() }, { status: 400 });
+  }
+
+  if (!canAccessClinic(access, parsed.data.clinicId)) {
+    return NextResponse.json({ error: "No tienes acceso a esta clinica." }, { status: 403 });
+  }
+
+  await hydrateState();
+  return (await attachUploads(parsed.data, access)).response;
+}
+
+async function handleServerMultipartUpload(request: Request, access: AuthenticatedUser) {
+  const contentLength = Number(request.headers.get("content-length") ?? 0);
+  if (contentLength > 4_000_000) {
+    return NextResponse.json(
+      {
+        error: "El archivo es demasiado grande para pasar por Vercel.",
+        hint: "La Web App debe subir directo a Firebase Storage. Recarga la pagina para usar el nuevo flujo de subida directa."
+      },
+      { status: 413 }
+    );
+  }
 
   const formData = await request.formData().catch(() => null);
   if (!formData) {
@@ -68,7 +171,7 @@ export async function POST(request: Request) {
   if (!clinicId || !patientId) {
     return NextResponse.json({ error: "clinicId y patientId son requeridos." }, { status: 400 });
   }
-  if (!canAccessClinic(auth.user, clinicId)) {
+  if (!canAccessClinic(access, clinicId)) {
     return NextResponse.json({ error: "No tienes acceso a esta clinica." }, { status: 403 });
   }
 
@@ -97,20 +200,19 @@ export async function POST(request: Request) {
   if (!patient) {
     return NextResponse.json({ error: "No se encontro el paciente para esta clinica." }, { status: 404 });
   }
-
   const shouldAttachToReport = reportId && !reportId.startsWith("__");
-  const report = shouldAttachToReport ? patient.reports.find((item) => item.id === reportId) : undefined;
+  const report = shouldAttachToReport ? patient?.reports.find((item) => item.id === reportId) : undefined;
   if (shouldAttachToReport && !report) {
     return NextResponse.json({ error: "No se encontro el reporte medico indicado para este paciente." }, { status: 404 });
   }
-
   const uploaded: UploadedRadiologyFile[] = [];
+
   try {
     const bucket = await getAdminStorageBucket();
     const timestamp = Date.now();
 
     for (const file of files) {
-      const contentType = getContentType(file);
+      const contentType = getContentType(file) as UploadedRadiologyFile["contentType"];
       const extension = acceptedTypes.get(contentType) ?? "bin";
       const token = randomUUID();
       const filename = sanitizeFilename(file.name);
@@ -131,23 +233,11 @@ export async function POST(request: Request) {
         metadata: {
           contentType,
           cacheControl: "private, max-age=0, no-transform",
-          metadata: {
-            firebaseStorageDownloadTokens: token,
-            originalName: file.name,
-            clinicId,
-            patientId,
-            reportId: report?.id ?? ""
-          }
+          metadata: { firebaseStorageDownloadTokens: token, originalName: file.name, clinicId, patientId, reportId: report?.id ?? "" }
         }
       });
 
-      uploaded.push({
-        name: file.name,
-        url: buildDownloadUrl(bucket.name, storagePath, token),
-        path: storagePath,
-        contentType,
-        size: file.size
-      });
+      uploaded.push({ name: file.name, url: buildDownloadUrl(bucket.name, storagePath, token), path: storagePath, contentType, size: file.size });
     }
   } catch (error) {
     return NextResponse.json(
@@ -159,27 +249,34 @@ export async function POST(request: Request) {
     );
   }
 
-  if (report) {
-    const urls = uploaded.map((item) => item.url);
-    report.medicalImages = Array.from(new Set([...report.medicalImages, ...urls]));
-    report.status = "pendiente-aprobacion";
-    report.signedByDoctor = "";
-    delete report.approvedAt;
-    patient.doctorApprovalRequired = true;
-    patient.pendingDocuments = Array.from(new Set([...patient.pendingDocuments, report.type]));
-    patient.updatedAt = new Date().toISOString();
-    addEvent({
-      clinicId,
-      type: "doctor.report.radiology_uploaded",
-      message: `${uploaded.length} archivo(s) de radiologia agregados al reporte de ${patient.name}.`
-    });
-    await persistState();
+  return (
+    await attachUploads(
+      {
+        clinicId,
+        patientId,
+        reportId,
+        uploaded
+      },
+      access
+    )
+  ).response;
+}
+
+export async function POST(request: Request) {
+  const auth = await requireAuthenticatedUser(request);
+  if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
+
+  const contentType = request.headers.get("content-type") ?? "";
+  if (contentType.includes("application/json")) {
+    return handleJsonUpload(request, auth.user);
+  }
+
+  if (contentType.includes("multipart/form-data")) {
+    return handleServerMultipartUpload(request, auth.user);
   }
 
   return NextResponse.json({
-    uploaded,
-    attachedToReport: Boolean(report),
-    state: getStateForAccess(auth.user),
-    warning: "Los archivos quedaron disponibles por URL HTTPS con token para analisis IA y envio autorizado al paciente."
-  });
+    error: "Tipo de subida no soportado.",
+    hint: "Usa JSON con archivos ya subidos a Firebase Storage o recarga la Web App para usar el upload directo."
+  }, { status: 415 });
 }

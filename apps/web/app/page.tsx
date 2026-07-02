@@ -46,6 +46,7 @@ import {
 import type { LucideIcon } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
+import { getDownloadURL, ref, uploadBytes } from "firebase/storage";
 import type {
   AppointmentRecord,
   AutomationTemplate,
@@ -64,6 +65,7 @@ import type {
   TaskIntent
 } from "@/lib/data";
 import { roleLabel } from "@/lib/demo-user-roles";
+import { getFirebaseClientStorage } from "@/lib/firebase-client";
 import { useFirebaseSession } from "@/lib/use-firebase-session";
 
 type HealthState = {
@@ -600,6 +602,24 @@ function formatFileSize(bytes: number) {
   if (!Number.isFinite(bytes) || bytes <= 0) return "0 KB";
   if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}
+
+function sanitizeStorageFilename(name: string) {
+  const normalized = name.normalize("NFKD").replace(/[\u0300-\u036f]/g, "");
+  const safe = normalized.replace(/[^a-zA-Z0-9._-]+/g, "-").replace(/-+/g, "-").replace(/^-|-$/g, "");
+  return safe || "radiology-file";
+}
+
+function getRadiologyFileContentType(file: File) {
+  if (file.type === "image/jpeg" || file.type === "application/pdf") return file.type;
+  const lowerName = file.name.toLowerCase();
+  if (lowerName.endsWith(".jpg") || lowerName.endsWith(".jpeg")) return "image/jpeg";
+  if (lowerName.endsWith(".pdf")) return "application/pdf";
+  return "";
+}
+
+function makeStorageId() {
+  return globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(16).slice(2)}`;
 }
 
 function uniqueRadiologyUrls(files: RadiologyUploadedFile[], text: string) {
@@ -1757,18 +1777,62 @@ export default function Home() {
 
     setBusy(true);
     try {
-      const formData = new FormData();
-      formData.append("clinicId", clinicId);
-      formData.append("patientId", input.patient.id);
-      if (input.report.id !== newDictationReportId) {
-        formData.append("reportId", input.report.id);
+      const storage = getFirebaseClientStorage();
+      if (!storage) {
+        throw new Error("Firebase Storage no esta configurado en el navegador. Revisa NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET en Vercel.");
       }
-      input.files.forEach((file) => formData.append("files", file));
+
+      const maxBytes = 8 * 1024 * 1024;
+      const uploaded: RadiologyUploadedFile[] = [];
+      for (const file of input.files) {
+        const contentType = getRadiologyFileContentType(file);
+        if (!contentType) {
+          throw new Error(`${file.name} no es un JPG ni PDF permitido.`);
+        }
+        if (file.size > maxBytes) {
+          throw new Error(`${file.name} supera el limite de 8 MB para radiologia.`);
+        }
+
+        const safeName = sanitizeStorageFilename(file.name);
+        const path = [
+          "openclinic",
+          clinicId,
+          "patients",
+          input.patient.id,
+          "reports",
+          input.report.id === newDictationReportId ? "draft" : input.report.id,
+          "radiology",
+          `${Date.now()}-${makeStorageId().slice(0, 8)}-${safeName}`
+        ].join("/");
+        const storageRef = ref(storage, path);
+        const snapshot = await uploadBytes(storageRef, file, {
+          contentType,
+          customMetadata: {
+            clinicId,
+            patientId: input.patient.id,
+            reportId: input.report.id === newDictationReportId ? "" : input.report.id,
+            originalName: file.name
+          }
+        });
+        const url = await getDownloadURL(snapshot.ref);
+        uploaded.push({
+          name: file.name,
+          url,
+          path,
+          contentType,
+          size: file.size
+        });
+      }
 
       const response = await fetch("/api/radiology/uploads", {
         method: "POST",
-        headers: await session.getAuthHeaders(),
-        body: formData
+        headers: { "content-type": "application/json", ...(await session.getAuthHeaders()) },
+        body: JSON.stringify({
+          clinicId,
+          patientId: input.patient.id,
+          reportId: input.report.id === newDictationReportId ? undefined : input.report.id,
+          uploaded
+        })
       });
       const payload = await readApiResponse(response, "No se pudieron subir los archivos");
       if (!response.ok) {
@@ -1776,19 +1840,22 @@ export default function Home() {
         throw new Error(detail || "No se pudieron subir los archivos.");
       }
 
-      const uploaded = Array.isArray(payload.uploaded) ? (payload.uploaded as RadiologyUploadedFile[]) : [];
+      const attached = Array.isArray(payload.uploaded) ? (payload.uploaded as RadiologyUploadedFile[]) : uploaded;
+      if (payload.state) {
+        setState(payload.state as CentralState);
+      }
       setExecution({
         status: "completed",
         title: "Radiologia subida",
-        message: `${uploaded.length} archivo(s) agregado(s) al borrador medico de ${input.patient.name}.`,
+        message: `${attached.length} archivo(s) guardado(s) en el reporte medico de ${input.patient.name}.`,
         intent: "historial",
         forwarded: false,
         source: "Firebase Storage",
         taskId: input.report.id,
         updatedAt: new Date().toISOString()
       });
-      setResult(JSON.stringify({ uploaded, attachedToReport: payload.attachedToReport, warning: payload.warning }, null, 2));
-      return uploaded;
+      setResult(JSON.stringify({ uploaded: attached, attachedToReport: payload.attachedToReport, warning: payload.warning }, null, 2));
+      return attached;
     } catch (error) {
       setExecution({
         status: "failed",
@@ -4810,10 +4877,21 @@ function MedicalDictationPanel({
       return;
     }
 
-    setRadiologyStatus("Subiendo archivos de radiologia...");
+    const currentImages = splitList(draft.medicalImagesText);
+    let nextDraft = {
+      ...draft,
+      summary: draft.summary.trim() || "Adjuntos de radiologia cargados; pendiente de analisis IA y revision medica.",
+      medicalImagesText: currentImages.join(", ")
+    };
+    setDraft(nextDraft);
+    setRadiologyStatus("Preparando reporte del paciente...");
+    const savedBeforeUpload = await persistDraft(nextDraft);
+    const reportForUpload = savedBeforeUpload ?? report;
+
+    setRadiologyStatus("Subiendo archivos de radiologia a Firebase Storage...");
     const uploaded = await onUploadRadiologyFiles({
       patient,
-      report,
+      report: reportForUpload,
       files: radiologyFiles
     });
     if (!uploaded || uploaded.length === 0) {
@@ -4826,9 +4904,8 @@ function MedicalDictationPanel({
       uploaded.forEach((file) => byUrl.set(file.url, file));
       return Array.from(byUrl.values());
     });
-    const currentImages = splitList(draft.medicalImagesText);
     const nextImages = Array.from(new Set([...currentImages, ...uploaded.map((file) => file.url)]));
-    let nextDraft = {
+    nextDraft = {
       ...draft,
       summary: draft.summary.trim() || "Adjuntos de radiologia cargados; pendiente de analisis IA y revision medica.",
       medicalImagesText: nextImages.join(", ")
@@ -4839,8 +4916,7 @@ function MedicalDictationPanel({
     if (radiologyInputRef.current) {
       radiologyInputRef.current.value = "";
     }
-    const savedReport = await persistDraft(nextDraft);
-    const reportForAnalysis = savedReport ?? report;
+    await persistDraft(nextDraft, reportForUpload);
     setRadiologyStatus(`${uploaded.length} archivo(s) subidos y guardados en el paciente. Analizando adjuntos...`);
 
     let completed = 0;
@@ -4849,7 +4925,7 @@ function MedicalDictationPanel({
       setRadiologyStatus(`Analizando ${file.name} (${index + 1} de ${uploaded.length})...`);
       const result = await onAnalyzeRadiology({
         patient,
-        report: reportForAnalysis,
+        report: reportForUpload,
         imageUrl: file.url,
         message: radiologyDraft.message.trim() || getDefaultRadiologyPrompt(radiologyDraft.language),
         language: radiologyDraft.language
@@ -4862,7 +4938,7 @@ function MedicalDictationPanel({
     }
 
     if (completed > 0) {
-      await persistDraft(nextDraft, reportForAnalysis);
+      await persistDraft(nextDraft, reportForUpload);
       setRadiologyStatus(`${uploaded.length} archivo(s) guardados; ${completed} borrador(es) IA agregados y guardados en el paciente.`);
     } else {
       setRadiologyStatus(`${uploaded.length} archivo(s) guardados en el paciente, pero la IA no completo el analisis.`);
