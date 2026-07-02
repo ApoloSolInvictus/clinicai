@@ -30,6 +30,7 @@ import {
   Plus,
   RefreshCw,
   Save,
+  Search,
   Send,
   Settings,
   ShieldCheck,
@@ -917,6 +918,18 @@ function asRecord(value: unknown): Record<string, unknown> {
 
 function normalizeLocalNodeUrl(value: string) {
   return value.trim().replace(/\/+$/, "") || "http://localhost:8787";
+}
+
+function normalizePatientSearchText(value: string | null | undefined) {
+  return (value ?? "")
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .trim();
+}
+
+function compactPatientSearchText(value: string | null | undefined) {
+  return normalizePatientSearchText(value).replace(/[^a-z0-9]/g, "");
 }
 
 async function readJsonResponse(response: Response) {
@@ -2870,6 +2883,7 @@ function PatientsModule({
 }) {
   const [mode, setMode] = useState<"existing" | "new">("existing");
   const [selectedPatientId, setSelectedPatientId] = useState(patients[0]?.id ?? "");
+  const [patientSearch, setPatientSearch] = useState("");
   const selectedPatient = patients.find((patient) => patient.id === selectedPatientId);
   const [draft, setDraft] = useState<PatientRecord>(() => (selectedPatient ? clonePatient(selectedPatient) : createEmptyPatient(clinicId)));
   const [reportDraft, setReportDraft] = useState({
@@ -3005,6 +3019,23 @@ function PatientsModule({
   }
 
   const pendingCount = patients.reduce((total, patient) => total + patient.pendingDocuments.length, 0);
+  const normalizedPatientSearch = normalizePatientSearchText(patientSearch);
+  const compactPatientSearch = compactPatientSearchText(patientSearch);
+  const filteredPatients = useMemo(() => {
+    if (!normalizedPatientSearch && !compactPatientSearch) return patients;
+
+    return patients.filter((patient) => {
+      const fields = [patient.documentId, patient.name, patient.phone, patient.whatsapp, patient.email];
+      return fields.some((field) => {
+        const normalizedField = normalizePatientSearchText(field);
+        const compactField = compactPatientSearchText(field);
+        return (
+          (normalizedPatientSearch && normalizedField.includes(normalizedPatientSearch)) ||
+          (compactPatientSearch && compactField.includes(compactPatientSearch))
+        );
+      });
+    });
+  }, [compactPatientSearch, normalizedPatientSearch, patients]);
 
   return (
     <Panel icon={Users} title="Pacientes">
@@ -3033,9 +3064,23 @@ function PatientsModule({
           </button>
         </div>
 
+        <div className="patient-search-bar" role="search">
+          <Search size={18} />
+          <label className="sr-only" htmlFor="patient-search">
+            Buscar paciente
+          </label>
+          <input
+            id="patient-search"
+            value={patientSearch}
+            onChange={(event) => setPatientSearch(event.target.value)}
+            placeholder="Buscar por numero de ID, nombre o apellidos"
+          />
+          <span>{filteredPatients.length} resultado(s)</span>
+        </div>
+
         <div className="patient-workspace">
           <aside className="patient-directory" aria-label="Directorio de pacientes">
-            {patients.map((patient) => (
+            {filteredPatients.map((patient) => (
               <button
                 className={`patient-list-item ${mode === "existing" && patient.id === selectedPatientId ? "active" : ""}`}
                 type="button"
@@ -3052,6 +3097,9 @@ function PatientsModule({
               </button>
             ))}
             {patients.length === 0 ? <div className="empty-state">Sin pacientes registrados.</div> : null}
+            {patients.length > 0 && filteredPatients.length === 0 ? (
+              <div className="empty-state">Sin coincidencias para esta busqueda.</div>
+            ) : null}
           </aside>
 
           <form className="patient-editor" onSubmit={handleSave}>
