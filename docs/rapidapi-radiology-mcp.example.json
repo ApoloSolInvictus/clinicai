@@ -1,0 +1,15 @@
+{
+  "mcpServers": {
+    "RapidAPI Hub - AI Radiology Reporting | X-ray Interpretation API": {
+      "command": "npx",
+      "args": [
+        "mcp-remote",
+        "https://mcp.rapidapi.com",
+        "--header",
+        "x-api-host: ai-radiology-reporting-x-ray-interpretation-api.p.rapidapi.com",
+        "--header",
+        "x-api-key: ${RAPIDAPI_KEY}"
+      ]
+    }
+  }
+}

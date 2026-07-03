@@ -252,7 +252,7 @@ async function saveInlineFilesToFirestore(input: {
 
       uploaded.push({
         name: file.name,
-        url: `${input.origin}/api/radiology/files/${encodeURIComponent(fileId)}?token=${encodeURIComponent(token)}`,
+        url: `${input.origin}/api/radiology/files/${encodeURIComponent(fileId)}/${encodeURIComponent(sanitizeFilename(file.name))}?token=${encodeURIComponent(token)}`,
         path,
         contentType: file.contentType,
         size: file.size

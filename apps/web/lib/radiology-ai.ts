@@ -123,9 +123,10 @@ export async function analyzeRadiologyImage(input: {
     const response = await fetch(url, {
       method: "POST",
       headers: {
-        "X-RapidAPI-Key": key,
-        "X-RapidAPI-Host": host,
-        "Content-Type": "application/x-www-form-urlencoded"
+        accept: "application/json",
+        "content-type": "application/x-www-form-urlencoded",
+        "x-rapidapi-key": key,
+        "x-rapidapi-host": host
       },
       body: new URLSearchParams({ image: "" }),
       signal: controller.signal
