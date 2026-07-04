@@ -81,9 +81,11 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "No se encontro el paciente para esta clinica." }, { status: 404 });
     }
 
-    if (parsed.data.reportId && !patient.reports.some((report) => report.id === parsed.data.reportId)) {
-      return NextResponse.json({ error: "No se encontro el reporte medico indicado para este paciente." }, { status: 404 });
-    }
+    const reportFound = parsed.data.reportId ? patient.reports.some((report) => report.id === parsed.data.reportId) : true;
+    const reportWarning =
+      parsed.data.reportId && !reportFound
+        ? "El reporte indicado aun no estaba sincronizado en esta instancia; se ejecuto el analisis radiologico usando paciente, clinica e imagen."
+        : "";
 
     const imageFile = await getInternalRadiologyFile(parsed.data.imageUrl, parsed.data.clinicId, parsed.data.patientId);
     const result = await analyzeRadiologyImage({
@@ -100,7 +102,12 @@ export async function POST(request: Request) {
         name: patient.name,
         documentId: patient.documentId
       },
-      warning: "Borrador generado por IA. Requiere revision, correccion y aprobacion de un medico antes de uso clinico o envio al paciente."
+      warning: [
+        "Borrador generado por IA. Requiere revision, correccion y aprobacion de un medico antes de uso clinico o envio al paciente.",
+        reportWarning
+      ]
+        .filter(Boolean)
+        .join(" ")
     });
   } catch (error) {
     return NextResponse.json(

@@ -1766,6 +1766,8 @@ export default function Home() {
     language: RadiologyLanguage;
   }) {
     try {
+      const reportBelongsToPatient =
+        input.report.id !== newDictationReportId && input.patient.reports.some((report) => report.id === input.report.id);
       const { response, payload } = await fetchJsonWithTimeout(
         "/api/radiology",
         {
@@ -1774,7 +1776,7 @@ export default function Home() {
           body: JSON.stringify({
             clinicId,
             patientId: input.patient.id,
-            reportId: input.report.id === newDictationReportId ? undefined : input.report.id,
+            reportId: reportBelongsToPatient ? input.report.id : undefined,
             imageUrl: input.imageUrl,
             message: input.message,
             language: input.language
