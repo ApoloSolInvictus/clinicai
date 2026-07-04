@@ -1,13 +1,48 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { getState, hydrateState } from "@/lib/data";
-import { canAccessClinic, requireAuthenticatedUser } from "@/lib/firebase-admin";
+import { canAccessClinic, getAdminFirestore, requireAuthenticatedUser } from "@/lib/firebase-admin";
+import type { RadiologyImageFile } from "@/lib/radiology-ai";
 import { analyzeRadiologyImage, getDefaultRadiologyMessage } from "@/lib/radiology-ai";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
 
 const defaultRadiologyLanguage = process.env.RADIOLOGY_DEFAULT_LANGUAGE === "es" ? "es" : "en";
+
+function radiologyFileCollectionName() {
+  return process.env.OPENCLINIC_RADIOLOGY_FILE_COLLECTION || "openclinic-radiology-files";
+}
+
+async function getInternalRadiologyFile(imageUrl: string, clinicId: string, patientId: string): Promise<RadiologyImageFile | undefined> {
+  const url = new URL(imageUrl);
+  const segments = url.pathname.split("/").filter(Boolean);
+  const filesIndex = segments.findIndex((segment, index) => segment === "files" && segments[index - 1] === "radiology");
+  if (filesIndex < 0) return undefined;
+
+  const fileId = segments[filesIndex + 1];
+  const token = url.searchParams.get("token") ?? "";
+  if (!fileId || !token) return undefined;
+
+  const snapshot = await (await getAdminFirestore()).collection(radiologyFileCollectionName()).doc(fileId).get();
+  const data = snapshot.data();
+  if (
+    !snapshot.exists ||
+    !data ||
+    data.token !== token ||
+    data.clinicId !== clinicId ||
+    data.patientId !== patientId ||
+    typeof data.dataBase64 !== "string"
+  ) {
+    return undefined;
+  }
+
+  return {
+    name: typeof data.name === "string" ? data.name : "radiology-image.jpg",
+    contentType: typeof data.contentType === "string" ? data.contentType : "application/octet-stream",
+    buffer: Buffer.from(data.dataBase64, "base64")
+  };
+}
 
 const radiologySchema = z.object({
   clinicId: z.string().min(1),
@@ -50,10 +85,12 @@ export async function POST(request: Request) {
   }
 
   try {
+    const imageFile = await getInternalRadiologyFile(parsed.data.imageUrl, parsed.data.clinicId, parsed.data.patientId);
     const result = await analyzeRadiologyImage({
       imageUrl: parsed.data.imageUrl,
       message: parsed.data.message ?? getDefaultRadiologyMessage(parsed.data.language),
-      language: parsed.data.language
+      language: parsed.data.language,
+      imageFile
     });
 
     return NextResponse.json({

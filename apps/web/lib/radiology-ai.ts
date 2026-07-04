@@ -11,6 +11,12 @@ export type RadiologyAnalysisResult = {
   receivedAt: string;
 };
 
+export type RadiologyImageFile = {
+  name: string;
+  contentType: string;
+  buffer: Buffer;
+};
+
 const DEFAULT_HOST = "ai-radiology-reporting-x-ray-interpretation-api.p.rapidapi.com";
 const DEFAULT_TIMEOUT_MS = 30_000;
 
@@ -99,6 +105,7 @@ export async function analyzeRadiologyImage(input: {
   imageUrl: string;
   message: string;
   language: RadiologyLanguage;
+  imageFile?: RadiologyImageFile;
 }): Promise<RadiologyAnalysisResult> {
   const key = getRapidApiKey();
   const host = getRapidApiHost();
@@ -111,10 +118,29 @@ export async function analyzeRadiologyImage(input: {
   }
 
   const url = new URL(`https://${host}/check`);
-  url.searchParams.set("imageUrl", input.imageUrl);
   url.searchParams.set("message", input.message || getDefaultRadiologyMessage(input.language));
   url.searchParams.set("language", input.language);
   url.searchParams.set("noqueue", "1");
+
+  const headers: Record<string, string> = {
+    accept: "application/json",
+    "x-rapidapi-key": key,
+    "x-rapidapi-host": host
+  };
+  let body: BodyInit;
+  if (input.imageFile) {
+    const formData = new FormData();
+    formData.set(
+      "image",
+      new Blob([new Uint8Array(input.imageFile.buffer)], { type: input.imageFile.contentType || "application/octet-stream" }),
+      input.imageFile.name || "radiology-image.jpg"
+    );
+    body = formData;
+  } else {
+    url.searchParams.set("imageUrl", input.imageUrl);
+    headers["content-type"] = "application/x-www-form-urlencoded";
+    body = new URLSearchParams({ image: "" });
+  }
 
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), getTimeoutMs());
@@ -122,13 +148,8 @@ export async function analyzeRadiologyImage(input: {
   try {
     const response = await fetch(url, {
       method: "POST",
-      headers: {
-        accept: "application/json",
-        "content-type": "application/x-www-form-urlencoded",
-        "x-rapidapi-key": key,
-        "x-rapidapi-host": host
-      },
-      body: new URLSearchParams({ image: "" }),
+      headers,
+      body,
       signal: controller.signal
     });
 
