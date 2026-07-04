@@ -64,27 +64,27 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "La IA radiologica esta desactivada por configuracion." }, { status: 503 });
   }
 
-  const parsed = radiologySchema.safeParse(await request.json().catch(() => null));
-  if (!parsed.success) {
-    return NextResponse.json({ error: "Payload invalido", issues: parsed.error.flatten() }, { status: 400 });
-  }
-
-  if (!canAccessClinic(auth.user, parsed.data.clinicId)) {
-    return NextResponse.json({ error: "No tienes acceso a esta clinica." }, { status: 403 });
-  }
-
-  await hydrateState();
-  const state = getState();
-  const patient = state.patients.find((item) => item.id === parsed.data.patientId && item.clinicId === parsed.data.clinicId);
-  if (!patient) {
-    return NextResponse.json({ error: "No se encontro el paciente para esta clinica." }, { status: 404 });
-  }
-
-  if (parsed.data.reportId && !patient.reports.some((report) => report.id === parsed.data.reportId)) {
-    return NextResponse.json({ error: "No se encontro el reporte medico indicado para este paciente." }, { status: 404 });
-  }
-
   try {
+    const parsed = radiologySchema.safeParse(await request.json().catch(() => null));
+    if (!parsed.success) {
+      return NextResponse.json({ error: "Payload invalido", issues: parsed.error.flatten() }, { status: 400 });
+    }
+
+    if (!canAccessClinic(auth.user, parsed.data.clinicId)) {
+      return NextResponse.json({ error: "No tienes acceso a esta clinica." }, { status: 403 });
+    }
+
+    await hydrateState();
+    const state = getState();
+    const patient = state.patients.find((item) => item.id === parsed.data.patientId && item.clinicId === parsed.data.clinicId);
+    if (!patient) {
+      return NextResponse.json({ error: "No se encontro el paciente para esta clinica." }, { status: 404 });
+    }
+
+    if (parsed.data.reportId && !patient.reports.some((report) => report.id === parsed.data.reportId)) {
+      return NextResponse.json({ error: "No se encontro el reporte medico indicado para este paciente." }, { status: 404 });
+    }
+
     const imageFile = await getInternalRadiologyFile(parsed.data.imageUrl, parsed.data.clinicId, parsed.data.patientId);
     const result = await analyzeRadiologyImage({
       imageUrl: parsed.data.imageUrl,
@@ -105,7 +105,9 @@ export async function POST(request: Request) {
   } catch (error) {
     return NextResponse.json(
       {
-        error: error instanceof Error ? error.message : "No se pudo analizar la radiografia con RapidAPI."
+        error: error instanceof Error ? error.message : "No se pudo analizar la radiografia con RapidAPI.",
+        hint:
+          "La API central capturo el fallo y devolvio JSON. Si el mensaje menciona tiempo limite, baja RADIOLOGY_RAPIDAPI_TIMEOUT_MS o usa cola/local para analisis mas largos."
       },
       { status: 502 }
     );

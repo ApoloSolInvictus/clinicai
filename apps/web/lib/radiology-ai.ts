@@ -18,7 +18,8 @@ export type RadiologyImageFile = {
 };
 
 const DEFAULT_HOST = "ai-radiology-reporting-x-ray-interpretation-api.p.rapidapi.com";
-const DEFAULT_TIMEOUT_MS = 30_000;
+const DEFAULT_TIMEOUT_MS = 8_000;
+const DEFAULT_ROUTE_BUDGET_MS = 8_000;
 
 const responseTextKeys = [
   "report",
@@ -44,7 +45,10 @@ function getRapidApiHost() {
 
 function getTimeoutMs() {
   const configured = Number(process.env.RADIOLOGY_RAPIDAPI_TIMEOUT_MS ?? DEFAULT_TIMEOUT_MS);
-  return Number.isFinite(configured) && configured > 0 ? configured : DEFAULT_TIMEOUT_MS;
+  const requested = Number.isFinite(configured) && configured > 0 ? configured : DEFAULT_TIMEOUT_MS;
+  const routeBudget = Number(process.env.RADIOLOGY_RAPIDAPI_ROUTE_BUDGET_MS ?? DEFAULT_ROUTE_BUDGET_MS);
+  const budget = Number.isFinite(routeBudget) && routeBudget > 0 ? routeBudget : DEFAULT_ROUTE_BUDGET_MS;
+  return Math.min(requested, budget);
 }
 
 function truncateText(value: string, maxLength = 12_000) {
