@@ -1789,6 +1789,24 @@ export default function Home() {
         const detail = [payload.error, payload.hint].filter((item): item is string => typeof item === "string").join(" ");
         throw new Error(detail || "No se pudo analizar la radiografia.");
       }
+      if (payload.pending) {
+        const message =
+          typeof payload.error === "string"
+            ? payload.error
+            : "RapidAPI no respondio dentro del limite de la Web App central; el analisis debe continuar por cola/local.";
+        setExecution({
+          status: "running",
+          title: "IA radiologica en espera",
+          message,
+          intent: "historial",
+          forwarded: false,
+          source: "RapidAPI Radiology directo",
+          taskId: input.report.id,
+          updatedAt: new Date().toISOString()
+        });
+        setResult(JSON.stringify(payload, null, 2));
+        return undefined;
+      }
 
       const result = payload?.result as RadiologyAnalysisDraft | undefined;
       if (!result?.analysis) {
