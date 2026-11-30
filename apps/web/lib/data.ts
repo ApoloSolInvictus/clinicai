@@ -1653,7 +1653,7 @@ export function createTask(input: Omit<AutomationTask, "id" | "status" | "create
     id: `evt-${Date.now()}`,
     clinicId: input.clinicId,
     type: "central.task.created",
-    message: `Tarea ${task.intent} creada para ejecucion local.`,
+    message: `Tarea ${task.intent} creada para ejecucion central.`,
     at: task.createdAt
   });
 

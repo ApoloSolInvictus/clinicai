@@ -99,7 +99,7 @@ export async function GET(request: Request) {
           ? `Cloudflare Access rechazo la solicitud con HTTP ${response.status}.`
           : `El nodo respondio HTTP ${response.status}.`,
         warning: centralQueueMode
-          ? "El ping directo al nodo fue bloqueado, pero OpenClaw esta configurado para trabajar por cola central pull."
+          ? "El ping directo al conector local fue bloqueado; Astra sigue ejecutandose desde Vercel."
           : undefined,
         hint: accessBlocked
           ? accessAudienceMatches === false
@@ -132,7 +132,7 @@ export async function GET(request: Request) {
       nodeUrl: node.nodeUrl,
       reachable: false,
       warning: centralQueueMode
-        ? "No se pudo hacer ping directo al nodo, pero OpenClaw esta configurado para trabajar por cola central pull."
+        ? "No se pudo consultar el conector local; Astra sigue ejecutandose desde Vercel."
         : undefined,
       error: error instanceof Error ? error.message : "No se pudo consultar el nodo local.",
       hint: getLocalNodeUrlHint(node.nodeUrl)

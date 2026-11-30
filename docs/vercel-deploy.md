@@ -1,6 +1,6 @@
 # Deploy en Vercel
 
-Esta Web App se despliega como proyecto Next.js dentro del monorepo. Docker, OpenClaw Gateway y OpenClaw runner no se suben a Vercel; viven en cada clinica/cliente.
+Esta Web App se despliega como proyecto Next.js dentro del monorepo. Astra usa la API de OpenAI desde funciones de Vercel. El nodo Docker queda opcional para sincronizacion con sistemas de cada clinica.
 
 ## Configuracion recomendada en Vercel
 
@@ -12,7 +12,12 @@ Esta Web App se despliega como proyecto Next.js dentro del monorepo. Docker, Ope
 
 ## Variables de entorno
 
-Configura estas variables en `Production` y `Preview`:
+Configura la variable de Astra en `Production` y en `Preview` si vas a probar previews:
+
+- `OPENAI_API_KEY`: llave privada de OpenAI. Debe estar disponible solo en el servidor; no uses prefijos `NEXT_PUBLIC_`.
+- `OPENAI_MODEL`: opcional; por defecto `gpt-6.2-astra`.
+
+Las variables de Firebase Auth/Admin y persistencia siguen siendo necesarias para Login y Firestore. Estas variables solo son necesarias si mantienes conectado un nodo local:
 
 - `LOCAL_NODE_URL`: URL publica y segura del nodo local de la clinica, por ejemplo `https://clinic-san-jose.node` cuando hay tunel/proxy TLS. No uses `localhost` en Vercel.
 - `LOCAL_NODE_TOKEN`: token compartido para enviar tareas al nodo local.
@@ -65,13 +70,19 @@ vercel --cwd apps/web --prod
 
 Si Vercel pregunta por directorio, selecciona `apps/web`.
 
-## Flujo hibrido despues del deploy
+## Flujo Astra despues del deploy
 
 1. Usuario entra al dominio de Vercel.
-2. La API central crea una tarea en `/api/tasks`.
-3. Vercel reenvia la tarea a `LOCAL_NODE_URL`.
-4. El nodo Docker local ejecuta OpenClaw y responde.
-5. Vercel actualiza el tablero con resultado y sincronizacion.
+2. La API central valida Firebase y crea una tarea en `/api/tasks`.
+3. La funcion de Vercel envia contexto limitado a la Responses API de OpenAI usando `OPENAI_API_KEY`.
+4. Astra devuelve un resumen estructurado; la Web App guarda trazabilidad en Firestore.
+5. Los reportes medicos y comunicaciones siguen requiriendo aprobacion humana.
+
+El nodo local no participa en las ejecuciones de Astra. La llave de OpenAI nunca debe configurarse como variable `NEXT_PUBLIC_*` ni enviarse al navegador.
+
+Vercel Hobby es gratuito dentro de sus limites, pero esta destinado a proyectos personales/no comerciales. Para ofrecer OpenClinic como servicio comercial a clinicas, confirma el plan de Vercel permitido para ese uso. Las llamadas a OpenAI se cobran aparte por uso.
+
+Las instrucciones libres pueden contener texto clinico; la API envia esa instruccion a OpenAI, aunque el contexto estructurado omite nombres, contactos, recetas y notas de pacientes. No uses datos reales hasta que la clinica apruebe el tratamiento por un proveedor externo y revise privacidad, retencion y contratos.
 
 ## Persistencia central
 

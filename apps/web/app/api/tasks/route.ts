@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { getClinicNodeConfig, getClinicNodeRequestHeaders, getLocalNodeUrlHint, isCloudRuntime, isLocalNodeUrl } from "@/lib/clinic-config";
-import { addEvent, createTask, getState, hydrateState, patchClinic, patchTask, persistState } from "@/lib/data";
+import { AstraApiError, runAstraTask } from "@/lib/astra";
+import type { AstraTaskInput } from "@/lib/astra";
+import { addEvent, createTask, getState, hydrateState, patchTask, persistState } from "@/lib/data";
 import type {
   AppointmentRecord,
   CashExpense,
@@ -26,67 +27,19 @@ const taskSchema = z.object({
 
 export const maxDuration = 60;
 
-function getLocalNodeTaskTimeoutMs() {
-  const configured = Number(process.env.LOCAL_NODE_TASK_TIMEOUT_MS ?? 12_000);
-  if (!Number.isFinite(configured) || configured <= 0) return 12_000;
-  return Math.min(configured, 85_000);
-}
-
-const localNodeTaskTimeoutMs = getLocalNodeTaskTimeoutMs();
-
-function envIsTrue(value: string | undefined) {
-  return value === "true" || value === "1";
-}
-
-function envIsFalse(value: string | undefined) {
-  return value === "false" || value === "0";
-}
-
-function shouldForwardTasksToLocalNode() {
-  const configured = process.env.LOCAL_NODE_TASK_FORWARDING_ENABLED;
-  if (envIsTrue(configured)) return true;
-  if (envIsFalse(configured)) return false;
-
-  return !isCloudRuntime();
-}
-
-function persistStateInBackground() {
-  void persistState().catch((error) => {
-    console.error("[openclinic] No se pudo persistir la tarea en segundo plano.", error);
-  });
-}
-
-function truncateText(value: string | null | undefined, maxLength = 600) {
-  const text = value ?? "";
-  return text.length > maxLength ? `${text.slice(0, maxLength)}...` : text;
-}
-
 function compactPatientReport(report: PatientReport) {
   return {
-    id: report.id,
-    title: report.title,
     type: report.type,
     status: report.status,
-    doctorName: report.doctorName,
     createdAt: report.createdAt,
-    approvedAt: report.approvedAt,
-    summary: truncateText(report.summary, 700),
-    prescription: truncateText(report.prescription, 500),
-    nextAppointment: report.nextAppointment,
-    medicalImages: report.medicalImages.slice(0, 8),
-    signedByDoctor: report.signedByDoctor,
-    deliveryChannels: report.deliveryChannels
+    approvedAt: report.approvedAt
   };
 }
 
 function compactInstruction(instruction: PatientInstruction) {
   return {
-    id: instruction.id,
-    service: instruction.service,
     category: instruction.category,
     status: instruction.status,
-    text: truncateText(instruction.text, 500),
-    channels: instruction.channels,
     scheduledFor: instruction.scheduledFor
   };
 }
@@ -96,20 +49,11 @@ function compactPatient(patient: PatientRecord) {
     id: patient.id,
     clinicId: patient.clinicId,
     name: patient.name,
-    documentId: patient.documentId,
-    phone: patient.phone,
-    whatsapp: patient.whatsapp,
-    email: patient.email,
     nextAppointment: patient.nextAppointment,
-    nextService: patient.nextService,
-    assignedDoctor: patient.assignedDoctor,
-    risk: patient.risk,
-    communication: patient.communication,
-    pendingDocuments: patient.pendingDocuments.slice(0, 12),
+    pendingDocumentCount: patient.pendingDocuments.length,
     reports: patient.reports.slice(0, 6).map(compactPatientReport),
     instructions: patient.instructions.slice(0, 8).map(compactInstruction),
-    doctorApprovalRequired: patient.doctorApprovalRequired,
-    notes: truncateText(patient.notes, 500)
+    doctorApprovalRequired: patient.doctorApprovalRequired
   };
 }
 
@@ -118,25 +62,17 @@ function compactAppointment(appointment: AppointmentRecord) {
     id: appointment.id,
     clinicId: appointment.clinicId,
     patientId: appointment.patientId,
-    patientName: appointment.patientName,
     doctorId: appointment.doctorId,
-    doctorName: appointment.doctorName,
     serviceId: appointment.serviceId,
-    serviceName: appointment.serviceName,
     startsAt: appointment.startsAt,
     endsAt: appointment.endsAt,
-    serviceSubtotal: appointment.serviceSubtotal,
-    ivaRate: appointment.ivaRate,
-    ivaAmount: appointment.ivaAmount,
     price: appointment.price,
     currency: appointment.currency,
     doctorHonorarium: appointment.doctorHonorarium,
     status: appointment.status,
     paymentStatus: appointment.paymentStatus,
-    reminderChannels: appointment.reminderChannels,
     reminderStatus: appointment.reminderStatus,
-    reportDeliveryStatus: appointment.reportDeliveryStatus,
-    notes: truncateText(appointment.notes, 500)
+    reportDeliveryStatus: appointment.reportDeliveryStatus
   };
 }
 
@@ -144,20 +80,13 @@ function compactStaff(member: StaffMember) {
   return {
     id: member.id,
     clinicId: member.clinicId,
-    name: member.name,
     role: member.role,
-    email: member.email,
-    phone: member.phone,
-    licenseNumber: member.licenseNumber,
     specialty: member.specialty,
     status: member.status,
     verifiedHoursMonth: member.verifiedHoursMonth,
     defaultHonorarium: member.defaultHonorarium,
     currency: member.currency,
-    serviceIds: member.serviceIds,
-    signatureLabel: member.signatureLabel,
-    reportApprovalEnabled: member.reportApprovalEnabled,
-    notes: truncateText(member.notes, 400)
+    reportApprovalEnabled: member.reportApprovalEnabled
   };
 }
 
@@ -165,14 +94,12 @@ function compactService(service: ServiceCatalogItem) {
   return {
     id: service.id,
     clinicId: service.clinicId,
-    name: service.name,
     specialty: service.specialty,
     durationMinutes: service.durationMinutes,
     price: service.price,
     ivaRate: service.ivaRate,
     currency: service.currency,
     doctorHonorarium: service.doctorHonorarium,
-    preparationInstructions: truncateText(service.preparationInstructions, 500),
     requiresReportApproval: service.requiresReportApproval
   };
 }
@@ -183,13 +110,10 @@ function compactPayment(payment: CashTransaction) {
     clinicId: payment.clinicId,
     appointmentId: payment.appointmentId,
     patientId: payment.patientId,
-    patientName: payment.patientName,
-    serviceName: payment.serviceName,
     method: payment.method,
     amount: payment.amount,
     currency: payment.currency,
     status: payment.status,
-    reference: payment.reference,
     paidAt: payment.paidAt
   };
 }
@@ -199,12 +123,10 @@ function compactExpense(expense: CashExpense) {
     id: expense.id,
     clinicId: expense.clinicId,
     category: expense.category,
-    description: truncateText(expense.description, 240),
     amount: expense.amount,
     currency: expense.currency,
     method: expense.method,
     status: expense.status,
-    vendor: expense.vendor,
     paidAt: expense.paidAt
   };
 }
@@ -215,8 +137,6 @@ function compactInvoice(invoice: PendingInvoice) {
     clinicId: invoice.clinicId,
     appointmentId: invoice.appointmentId,
     patientId: invoice.patientId,
-    patientName: invoice.patientName,
-    concept: truncateText(invoice.concept, 240),
     amount: invoice.amount,
     currency: invoice.currency,
     dueDate: invoice.dueDate,
@@ -234,7 +154,6 @@ function compactCashRegister(register: CashRegister) {
     pendingInvoices: register.pendingInvoices,
     currency: register.currency,
     status: register.status,
-    preparedBy: register.preparedBy,
     updatedAt: register.updatedAt
   };
 }
@@ -243,104 +162,171 @@ function compactReportSummary(report: ReportSummary) {
   return {
     id: report.id,
     clinicId: report.clinicId,
-    title: report.title,
     ownerRole: report.ownerRole,
     status: report.status,
-    updatedAt: report.updatedAt,
-    metrics: report.metrics.slice(0, 8)
+    updatedAt: report.updatedAt
   };
 }
 
-function previewBody(value: string, maxLength = 700) {
-  const compact = value.replace(/\s+/g, " ").trim();
-  return compact.length > maxLength ? `${compact.slice(0, maxLength)}...` : compact;
-}
-
-async function readNodeResponse(response: Response) {
-  const contentType = response.headers.get("content-type") ?? "";
-  const rawBody = await response.text();
-
-  if (contentType.includes("application/json") && rawBody) {
-    try {
-      return {
-        contentType,
-        rawBody,
-        json: JSON.parse(rawBody) as Record<string, unknown>,
-        parseError: null as string | null
-      };
-    } catch (error) {
-      return {
-        contentType,
-        rawBody,
-        json: null,
-        parseError: error instanceof Error ? error.message : "JSON invalido"
-      };
-    }
-  }
-
-  return {
-    contentType,
-    rawBody,
-    json: null,
-    parseError: rawBody ? "Respuesta no JSON desde el nodo local." : "Respuesta vacia desde el nodo local."
-  };
-}
-
-function buildNodeResponseError(params: {
-  nodeUrl: string;
-  status: number;
-  contentType: string;
-  rawBody: string;
-  parseError: string | null;
-}) {
-  const bodyPreview = previewBody(params.rawBody);
-  const accessBlocked = params.status === 401 || params.status === 403;
-  const payloadTooLarge = params.status === 413 || /entity too large|payload/i.test(bodyPreview);
-  const htmlResponse = params.rawBody.trimStart().startsWith("<");
-
-  return {
-    ok: false,
-    error: payloadTooLarge
-      ? "El contexto enviado al nodo local era demasiado grande."
-      : accessBlocked
-        ? `Cloudflare Access o el proxy rechazo POST /tasks con HTTP ${params.status}.`
-        : htmlResponse
-          ? "El nodo/proxy devolvio HTML cuando la API esperaba JSON."
-          : params.parseError ?? `El nodo local respondio HTTP ${params.status}.`,
-    nodeUrl: params.nodeUrl,
-    upstreamStatus: params.status,
-    upstreamContentType: params.contentType || null,
-    upstreamBodyPreview: bodyPreview,
-    hint: payloadTooLarge
-      ? "Se compacto el contexto clinico antes de reenviarlo. Si persiste, sube LOCAL_NODE_JSON_LIMIT en el nodo local."
-      : accessBlocked
-        ? "El ping /health puede pasar aunque POST /tasks sea bloqueado. Revisa la politica de Cloudflare Access y WAF para permitir Service Auth en todos los metodos."
-        : htmlResponse
-          ? "Revisa si Cloudflare, Vercel o el tunel estan redirigiendo POST /tasks a una pagina HTML."
-          : undefined
-  };
-}
-
-function buildLocalExecutionContext(clinicId: string) {
+function buildAstraExecutionContext(clinicId: string, intent: AstraTaskInput["intent"], prompt: string) {
   const state = getState();
   const byClinic = <T extends { clinicId: string }>(items: T[]) => items.filter((item) => item.clinicId === clinicId);
+  const rawPatients = byClinic(state.patients);
+  const matchedPatients = rawPatients.filter((patient) =>
+    [patient.name, patient.documentId, patient.id].some((value) => value && prompt.toLowerCase().includes(value.toLowerCase()))
+  );
+  const clinicallyRelevantPatients = matchedPatients.length
+    ? matchedPatients
+    : rawPatients.filter((patient) => patient.pendingDocuments.length || patient.reports.some((report) => report.status === "pendiente-aprobacion"));
 
-  return {
-    source: "openclinic-web-app",
+  const selected = {
+    source: "openclinic-central",
     generatedAt: new Date().toISOString(),
-    clinic: state.clinics.find((clinic) => clinic.id === clinicId) ?? null,
-    patients: byClinic(state.patients).slice(0, 50).map(compactPatient),
-    appointments: byClinic(state.appointments).slice(0, 75).map(compactAppointment),
-    staff: byClinic(state.staff).slice(0, 50).map(compactStaff),
-    schedules: byClinic(state.schedules).slice(0, 80),
-    services: byClinic(state.serviceCatalog).slice(0, 50).map(compactService),
-    cashRegisters: byClinic(state.cashRegisters).slice(0, 24).map(compactCashRegister),
-    payments: byClinic(state.cashTransactions).slice(0, 100).map(compactPayment),
-    expenses: byClinic(state.cashExpenses).slice(0, 100).map(compactExpense),
-    invoices: byClinic(state.pendingInvoices).slice(0, 100).map(compactInvoice),
-    reports: byClinic(state.reports).slice(0, 30).map(compactReportSummary),
-    events: byClinic(state.events).slice(0, 25)
+    clinic: (() => {
+      const clinic = state.clinics.find((item) => item.id === clinicId);
+      return clinic ? { id: clinic.id, name: clinic.name, region: clinic.region } : { id: clinicId };
+    })(),
+    patients: [] as ReturnType<typeof compactPatient>[],
+    appointments: [] as ReturnType<typeof compactAppointment>[],
+    staff: [] as ReturnType<typeof compactStaff>[],
+    schedules: [] as Array<Record<string, unknown>>,
+    services: [] as ReturnType<typeof compactService>[],
+    cashRegisters: [] as ReturnType<typeof compactCashRegister>[],
+    payments: [] as ReturnType<typeof compactPayment>[],
+    expenses: [] as ReturnType<typeof compactExpense>[],
+    invoices: [] as ReturnType<typeof compactInvoice>[],
+    reports: [] as ReturnType<typeof compactReportSummary>[],
+    events: [] as Array<Record<string, unknown>>
   };
+
+  if (intent === "agenda") {
+    selected.appointments = byClinic(state.appointments).slice(0, 40).map(compactAppointment);
+    selected.staff = byClinic(state.staff).slice(0, 25).map(compactStaff);
+    selected.schedules = byClinic(state.schedules).slice(0, 50).map((schedule) => ({
+      doctorId: schedule.doctorId,
+      specialty: schedule.specialty,
+      day: schedule.day,
+      startsAt: schedule.startsAt,
+      endsAt: schedule.endsAt,
+      verifiedHours: schedule.verifiedHours,
+      appointments: schedule.appointments,
+      status: schedule.status
+    }));
+    selected.services = byClinic(state.serviceCatalog).slice(0, 25).map(compactService);
+  } else if (intent === "correos") {
+    selected.appointments = byClinic(state.appointments)
+      .filter((appointment) => appointment.reminderStatus === "pendiente" || matchedPatients.some((patient) => patient.id === appointment.patientId))
+      .slice(0, 25)
+      .map(compactAppointment);
+    selected.patients = clinicallyRelevantPatients.slice(0, 6).map(compactPatient);
+  } else if (intent === "contabilidad") {
+    selected.appointments = byClinic(state.appointments).slice(0, 60).map(compactAppointment);
+    selected.staff = byClinic(state.staff).filter((member) => member.role === "medico").slice(0, 25).map(compactStaff);
+    selected.cashRegisters = byClinic(state.cashRegisters).slice(0, 24).map(compactCashRegister);
+    selected.payments = byClinic(state.cashTransactions).slice(0, 100).map(compactPayment);
+    selected.expenses = byClinic(state.cashExpenses).slice(0, 100).map(compactExpense);
+    selected.invoices = byClinic(state.pendingInvoices).slice(0, 100).map(compactInvoice);
+  } else if (intent === "historial") {
+    selected.patients = clinicallyRelevantPatients.slice(0, 5).map(compactPatient);
+    const patientIds = new Set(selected.patients.map((patient) => patient.id));
+    selected.appointments = byClinic(state.appointments)
+      .filter((appointment) => patientIds.has(appointment.patientId))
+      .slice(0, 20)
+      .map(compactAppointment);
+    selected.staff = byClinic(state.staff).filter((member) => member.role === "medico").slice(0, 20).map(compactStaff);
+  } else if (intent === "gestion-local") {
+    selected.staff = byClinic(state.staff).slice(0, 40).map(compactStaff);
+    selected.schedules = byClinic(state.schedules).slice(0, 60).map((schedule) => ({
+      doctorId: schedule.doctorId,
+      specialty: schedule.specialty,
+      day: schedule.day,
+      startsAt: schedule.startsAt,
+      endsAt: schedule.endsAt,
+      verifiedHours: schedule.verifiedHours,
+      appointments: schedule.appointments,
+      status: schedule.status
+    }));
+    selected.services = byClinic(state.serviceCatalog).slice(0, 30).map(compactService);
+    selected.events = byClinic(state.events).slice(0, 25).map((event) => ({ type: event.type, at: event.at }));
+  } else {
+    selected.cashRegisters = byClinic(state.cashRegisters).slice(0, 24).map(compactCashRegister);
+    selected.events = byClinic(state.events).slice(0, 25).map((event) => ({ type: event.type, at: event.at }));
+    selected.reports = byClinic(state.reports).slice(0, 20).map(compactReportSummary);
+  }
+
+  const replacements: [string, string][] = [];
+  rawPatients.forEach((patient, index) => {
+    const alias = `Paciente ${String(index + 1).padStart(2, "0")}`;
+    const entries: [string | undefined, string][] = [
+      [patient.name, alias],
+      [patient.id, alias],
+      [patient.documentId, "documento omitido"],
+      [patient.email, "correo omitido"],
+      [patient.phone, "telefono omitido"],
+      [patient.whatsapp, "contacto omitido"]
+    ];
+    entries.forEach(([value, replacement]) => {
+      if (value) replacements.push([value, replacement]);
+    });
+  });
+  byClinic(state.staff).forEach((member, index) => {
+    const alias = `Personal ${String(index + 1).padStart(2, "0")}`;
+    [member.name, member.id, member.email, member.phone, member.licenseNumber, member.signatureLabel].forEach((value) => {
+      if (value) replacements.push([value, alias]);
+    });
+  });
+  byClinic(state.appointments).forEach((appointment, index) => replacements.push([
+    appointment.id,
+    `Cita ${String(index + 1).padStart(2, "0")}`
+  ]));
+  byClinic(state.serviceCatalog).forEach((service, index) => replacements.push([
+    service.id,
+    `Servicio ${String(index + 1).padStart(2, "0")}`
+  ]));
+  replacements.sort((left, right) => right[0].length - left[0].length);
+
+  function redact(value: unknown, key = ""): unknown {
+    if (["documentId", "email", "phone", "whatsapp", "address"].includes(key)) return "dato omitido";
+    if (typeof value === "string") {
+      return replacements
+        .reduce((text, [source, replacement]) => {
+          const escaped = source.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+          const matcher = new RegExp(`(?<![\\p{L}\\p{N}])${escaped}(?![\\p{L}\\p{N}])`, "giu");
+          return text.replace(matcher, replacement);
+        }, value)
+        .replace(/[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}/g, "correo omitido")
+        .replace(/(?:https?:\/\/|gs:\/\/)[^\s,;]+/gi, "archivo omitido")
+        .replace(/(?:\+?506[\s-]?)?(?:[2-8]\d{3})[\s-]?\d{4}/g, "telefono omitido")
+        .replace(/\b\d-?\d{4}-?\d{4}\b/g, "identificacion omitida");
+    }
+    if (Array.isArray(value)) return value.map((item) => redact(item));
+    if (value && typeof value === "object") {
+      return Object.fromEntries(Object.entries(value).map(([childKey, childValue]) => [childKey, redact(childValue, childKey)]));
+    }
+    return value;
+  }
+
+  return { context: redact(selected) as Record<string, unknown>, prompt: redact(prompt) as string };
+}
+
+function getAstraFailure(error: unknown) {
+  if (error instanceof AstraApiError) return { status: error.status, message: error.message };
+  if (error instanceof Error && (error.name === "TimeoutError" || /timeout|aborted/i.test(error.message))) {
+    return { status: 504, message: "Astra tardo demasiado en responder. Vuelve a intentarlo." };
+  }
+  return { status: 502, message: "No se pudo completar la tarea con Astra. Revisa la configuracion de OpenAI en Vercel." };
+}
+
+export async function GET(request: Request) {
+  const auth = await requireAuthenticatedUser(request);
+  if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
+
+  return NextResponse.json({
+    provider: "openai",
+    assistant: "Astra",
+    model: process.env.OPENAI_MODEL || "gpt-6.2-astra",
+    configured: Boolean(process.env.OPENAI_API_KEY)
+  });
 }
 
 export async function POST(request: Request) {
@@ -361,154 +347,56 @@ export async function POST(request: Request) {
   }
 
   await hydrateState();
-  const task = createTask(parsed.data);
-  const node = getClinicNodeConfig(task.clinicId);
-
-  if (!node?.nodeUrl) {
-    persistStateInBackground();
-    return NextResponse.json({
-      task,
-      forwarded: false,
-      note: "La clinica no tiene nodo local configurado; la tarea queda en cola central."
-    });
-  }
-
-  if (!shouldForwardTasksToLocalNode()) {
-    const result = {
-      ok: true,
-      queuedCentral: true,
-      forwarded: false,
-      nodeUrl: node.nodeUrl,
-      reason: "El reenvio sincronico al nodo local esta desactivado en produccion para evitar 502 de Cloudflare.",
-      nextAction: "Revisar el nodo local o activar LOCAL_NODE_TASK_FORWARDING_ENABLED=true cuando el tunel este estable.",
-      summary: "Tarea guardada en cola central; no se envio nada por Email ni WhatsApp."
-    };
-    const updatedTask = patchTask(task.id, { status: "sent-local", result }) ?? task;
-    patchClinic(task.clinicId, { status: "degraded" });
-    addEvent({
-      clinicId: task.clinicId,
-      type: "local.forward.deferred",
-      message: "Tarea guardada en cola central; reenvio sincronico desactivado para proteger la Web App."
-    });
-    await persistState();
-
-    return NextResponse.json({
-      task: updatedTask,
-      forwarded: false,
-      result,
-      note: result.summary
-    });
-  }
-
-  const context = buildLocalExecutionContext(task.clinicId);
-  await persistState();
-
-  if (isCloudRuntime() && isLocalNodeUrl(node.nodeUrl)) {
-    const message = "La API central no puede alcanzar una URL local .node desde Vercel.";
-    const result = {
-      warning: message,
-      nodeUrl: node.nodeUrl,
-      hint: getLocalNodeUrlHint(node.nodeUrl)
-    };
-    const updatedTask = patchTask(task.id, { status: "sent-local", result }) ?? task;
-    patchClinic(task.clinicId, { status: "degraded" });
-    addEvent({
-      clinicId: task.clinicId,
-      type: "local.forward.pending",
-      message
-    });
-    await persistState();
-
-    return NextResponse.json({
-      task: updatedTask,
-      forwarded: false,
-      ...result
-    });
-  }
-
+  const { context, prompt } = buildAstraExecutionContext(parsed.data.clinicId, parsed.data.intent, parsed.data.prompt);
+  const task = createTask({ ...parsed.data, prompt });
   try {
-    const nodeUrl = `${node.nodeUrl.replace(/\/$/, "")}/tasks`;
-    const response = await fetch(nodeUrl, {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        ...getClinicNodeRequestHeaders(node)
-      },
-      body: JSON.stringify({ ...task, context }),
-      cache: "no-store",
-      signal: AbortSignal.timeout(localNodeTaskTimeoutMs)
+    const modelResult = await runAstraTask({
+      clinicId: task.clinicId,
+      intent: task.intent,
+      priority: task.priority,
+      prompt,
+      context
     });
-    const parsedResponse = await readNodeResponse(response);
-    const result =
-      parsedResponse.json ??
-      buildNodeResponseError({
-        nodeUrl: node.nodeUrl,
-        status: response.status,
-        contentType: parsedResponse.contentType,
-        rawBody: parsedResponse.rawBody,
-        parseError: parsedResponse.parseError
-      });
-
-    if (!response.ok || !parsedResponse.json) {
-      patchTask(task.id, { status: "failed", result });
-      patchClinic(task.clinicId, { status: "degraded" });
-      addEvent({
-        clinicId: task.clinicId,
-        type: "local.forward.failed",
-        message: parsedResponse.json
-          ? `El nodo local respondio con HTTP ${response.status}.`
-          : "El nodo local no devolvio JSON valido al ejecutar la tarea."
-      });
-      await persistState();
-
-      return NextResponse.json({ task: { ...task, status: "failed" }, result }, { status: 502 });
-    }
-
+    const result = {
+      ...modelResult,
+      taskId: task.id,
+      clinicId: task.clinicId,
+      intent: task.intent,
+      priority: task.priority,
+      playbook: `${task.intent}.astra`,
+      dataSource: "vercel-openai",
+      completedAt: new Date().toISOString(),
+      modelRun: { ok: true, finalText: modelResult.outputText, meta: { model: modelResult.model } }
+    };
     const updatedTask = patchTask(task.id, { status: "completed", result }) ?? task;
-    patchClinic(task.clinicId, { status: "online", lastSync: new Date().toISOString() });
     addEvent({
       clinicId: task.clinicId,
-      type: "local.task.completed",
-      message: "OpenClaw local ejecuto la automatizacion y devolvio trazabilidad."
+      type: "astra.task.completed",
+      message: `Astra completo una tarea de ${task.intent}.`
     });
     await persistState();
-
     return NextResponse.json({
       task: updatedTask,
-      forwarded: true,
+      provider: "openai",
+      model: modelResult.model,
       result
     });
   } catch (error) {
-    const message = error instanceof Error ? error.message : "No se pudo conectar con el nodo local.";
-    const timedOut =
-      error instanceof Error &&
-      (error.name === "TimeoutError" || error.name === "AbortError" || /timeout|abort/i.test(error.message));
-    const result = {
-      warning: timedOut
-        ? `El nodo local no respondio antes de ${Math.round(localNodeTaskTimeoutMs / 1000)} segundos.`
-        : message,
-      nodeUrl: node.nodeUrl,
-      timeoutMs: localNodeTaskTimeoutMs,
-      queuedCentral: true,
-      hint: timedOut
-        ? "La tarea queda en cola central para evitar que Cloudflare devuelva 502 HTML. Revisa que el tunel y el nodo local respondan rapido a POST /tasks."
-        : getLocalNodeUrlHint(node.nodeUrl)
-    };
-    const updatedTask = patchTask(task.id, { status: "sent-local", result }) ?? task;
-    patchClinic(task.clinicId, { status: "degraded" });
+    const failure = getAstraFailure(error);
+    const result = { ok: false, provider: "openai", error: failure.message };
+    const updatedTask = patchTask(task.id, { status: "failed", result }) ?? task;
     addEvent({
       clinicId: task.clinicId,
-      type: "local.forward.pending",
-      message: timedOut
-        ? "La tarea quedo pendiente; el nodo local tardo demasiado en responder."
-        : "La tarea quedo pendiente; el nodo local no estuvo disponible en este host."
+      type: "astra.task.failed",
+      message: `Astra no pudo completar una tarea de ${task.intent}.`
     });
     await persistState();
 
     return NextResponse.json({
       task: updatedTask,
-      forwarded: false,
-      ...result
-    });
+      provider: "openai",
+      error: failure.message,
+      result
+    }, { status: failure.status });
   }
 }

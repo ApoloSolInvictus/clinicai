@@ -77,11 +77,17 @@ type HealthState = {
   service?: string;
   clinic?: { id: string; name: string };
   nodeUrl?: string;
-  openclaw?: { mode: string; gatewayUrl: string; reachable: boolean; status?: string };
   capabilities?: string[];
   note?: string;
   warning?: string;
   error?: string;
+};
+
+type AstraHealthState = {
+  provider?: string;
+  assistant?: string;
+  model?: string;
+  configured?: boolean;
 };
 
 type ModuleId =
@@ -500,7 +506,7 @@ function isAdminRole(role: string | null | undefined) {
   return role === "platform-admin" || role === "super-admin" || role === "clinic-admin";
 }
 
-function canUseManualOpenClaw(role: string | null | undefined) {
+function canUseManualAstra(role: string | null | undefined) {
   return isAdminRole(role);
 }
 
@@ -520,7 +526,7 @@ const moduleCopy: Record<ModuleId, string> = {
   servicios: "Catalogo, precios, IVA y honorarios",
   caja: "Cierres y control financiero",
   reportes: "Entregables para administracion",
-  automatizaciones: "Ordenes listas para OpenClaw",
+  automatizaciones: "Ordenes listas para Astra",
   configuracion: "Clinicas, roles y acceso"
 };
 
@@ -1117,20 +1123,23 @@ function summarizeExecution(payload: unknown, fallbackIntent?: TaskIntent): Exec
   const task = asRecord(root.task);
   const localEnvelope = asRecord(root.result);
   const run = asRecord(localEnvelope.result ?? root.result);
-  const openclaw = asRecord(run.openclaw);
   const modelRun = asRecord(run.modelRun);
+  const isAstra = root.provider === "openai" || run.provider === "openai";
   const forwarded = typeof root.forwarded === "boolean" ? root.forwarded : undefined;
-  const source =
-    typeof modelRun.finalText === "string"
-      ? "OpenClaw runner/gateway"
-      : typeof openclaw.status === "string"
-        ? `OpenClaw ${openclaw.status}`
-        : "OpenClaw playbook local";
+  const model = typeof root.model === "string" ? root.model : typeof run.model === "string" ? run.model : "GPT";
+  const source = isAstra ? `Astra / ${model}` : typeof modelRun.finalText === "string" ? "Motor de automatizacion" : "API central";
   const status = typeof task.status === "string" && task.status === "failed" ? "failed" : "completed";
 
   return {
     status,
-    title: status === "failed" ? "Ejecucion con error" : forwarded === false ? "Tarea en cola central" : "OpenClaw ejecuto la orden",
+    title:
+      status === "failed"
+        ? "Ejecucion con error"
+        : isAstra
+          ? "Astra ejecuto la orden"
+          : forwarded === false
+            ? "Tarea en cola central"
+            : "Tarea completada",
     message:
       typeof run.summary === "string"
         ? run.summary
@@ -1150,7 +1159,7 @@ function summarizeExecution(payload: unknown, fallbackIntent?: TaskIntent): Exec
 function summarizeError(error: unknown, fallbackIntent?: TaskIntent): ExecutionState {
   return {
     status: "failed",
-    title: "OpenClaw no pudo ejecutar",
+    title: "Astra no pudo ejecutar",
     message: error instanceof Error ? error.message : "No se pudo completar la ejecucion.",
     intent: fallbackIntent,
     forwarded: false,
@@ -1165,18 +1174,19 @@ export default function Home() {
   const [workFocus, setWorkFocus] = useState<WorkFocus | null>(null);
   const [state, setState] = useState<CentralState | null>(null);
   const [health, setHealth] = useState<HealthState | null>(null);
+  const [astraHealth, setAstraHealth] = useState<AstraHealthState | null>(null);
   const [outbox, setOutbox] = useState<OutboxState | null>(null);
   const [outboxStatus, setOutboxStatus] = useState("Bandeja local sin cargar.");
   const [outboxBusy, setOutboxBusy] = useState(false);
   const [localNodeUrl, setLocalNodeUrl] = useState("http://localhost:8787");
   const [localNodeToken, setLocalNodeToken] = useState("");
   const [busy, setBusy] = useState(false);
-  const [result, setResult] = useState("Listo para enviar una orden al nodo local.");
+  const [result, setResult] = useState("Listo para enviar una orden a Astra en Vercel.");
   const [execution, setExecution] = useState<ExecutionState>({
     status: "idle",
-    title: "OpenClaw listo",
-    message: "Presiona Ejecutar, Revisar, Recordatorios, Documentos o Cierre para enviar una orden al Docker local.",
-    source: "Web App central"
+    title: "Astra lista",
+    message: "Las tareas de OpenClinic se ejecutan con GPT desde la API de Vercel.",
+    source: "Astra / OpenAI"
   });
   const [loginEmail, setLoginEmail] = useState("");
   const [loginPassword, setLoginPassword] = useState("");
@@ -1210,7 +1220,7 @@ export default function Home() {
     () => clinicAutomations.filter((template) => canUseAutomationTemplate(currentRole, template)),
     [clinicAutomations, currentRole]
   );
-  const showManualOpenClaw = canUseManualOpenClaw(currentRole);
+  const showManualAstra = canUseManualAstra(currentRole);
   const showMessageApproval = canReviewPatientMessages(currentRole);
   const localNodeOnline = health?.ok === true;
   const centralQueueReady = !localNodeOnline && (health?.queueMode === true || health?.operational === true);
@@ -1264,6 +1274,20 @@ export default function Home() {
       if (shouldUpdateResult) {
         setResult(error instanceof Error ? error.message : "No se pudo consultar el nodo local.");
       }
+    }
+  }
+
+  async function pingAstra() {
+    try {
+      const response = await fetch("/api/tasks", {
+        headers: await session.getAuthHeaders(),
+        cache: "no-store"
+      });
+      const payload = await response.json();
+      if (response.ok) setAstraHealth(payload);
+      else setAstraHealth({ configured: false });
+    } catch {
+      setAstraHealth({ configured: false });
     }
   }
 
@@ -1342,18 +1366,18 @@ export default function Home() {
     setBusy(true);
     setExecution({
       status: "running",
-      title: "Ejecutando con OpenClaw",
+      title: "Ejecutando con Astra GPT",
       message: input.prompt,
       intent: input.intent,
       forwarded: undefined,
-      source: "Enviando al Docker local",
+      source: "Enviando a Vercel / OpenAI",
       updatedAt: new Date().toISOString()
     });
     setResult(
       JSON.stringify(
         {
           status: "running",
-          message: "Orden enviada desde la Web App central hacia OpenClaw.",
+          message: "Orden enviada desde la Web App central hacia Astra.",
           input
         },
         null,
@@ -1372,14 +1396,15 @@ export default function Home() {
         payload = rawResponse ? JSON.parse(rawResponse) : {};
       } catch {
         const preview = rawResponse.replace(/\s+/g, " ").trim().slice(0, 500);
-        throw new Error(`La API central devolvio una respuesta no JSON al ejecutar OpenClaw. ${preview}`);
+        throw new Error(`La API central devolvio una respuesta no JSON al ejecutar Astra. ${preview}`);
       }
       if (!response.ok) {
-        throw new Error(payload?.error ?? payload?.result?.error ?? `OpenClaw respondio HTTP ${response.status}`);
+        throw new Error(payload?.error ?? payload?.result?.error ?? `Astra respondio HTTP ${response.status}`);
       }
 
       setExecution(summarizeExecution(payload, input.intent));
       setResult(JSON.stringify(payload, null, 2));
+      setAstraHealth({ provider: payload.provider, assistant: "Astra", model: payload.model, configured: true });
       await loadState();
       await pingLocalNode(input.clinicId, { updateResult: false });
     } catch (error) {
@@ -2260,6 +2285,7 @@ export default function Home() {
 
   useEffect(() => {
     if (!session.loading && session.user) {
+      void pingAstra();
       loadState()
         .then(() => pingLocalNode(form.clinicId))
         .catch((error) => {
@@ -2297,8 +2323,8 @@ export default function Home() {
     return [
       {
         icon: Bot,
-        label: "Nodo OpenClaw",
-        value: localNodeOnline ? "Online" : centralQueueReady ? "Cola activa" : "Pendiente",
+        label: "Astra GPT",
+        value: astraHealth?.configured ? "Lista" : astraHealth ? "Configurar" : "Conectando",
         className: "icon-indigo",
         focus: { module: "automatizaciones", kind: "automation" } satisfies WorkFocus
       },
@@ -2331,7 +2357,7 @@ export default function Home() {
         focus: { module: "automatizaciones", kind: "automation" } satisfies WorkFocus
       }
     ].filter((metric) => canAccessModule(currentRole, metric.focus.module));
-  }, [centralQueueReady, clinicCash, clinicPatients, clinicStaff, currentRole, localNodeOnline, state?.tasks]);
+  }, [astraHealth, clinicCash, clinicPatients, clinicStaff, currentRole, state?.tasks]);
 
   if (session.loading) {
     return (
@@ -2638,7 +2664,7 @@ export default function Home() {
           {activeModule === "dashboard" ? (
             <aside className="workspace-side">
               <NodePanel health={health} result={result} />
-              {showManualOpenClaw ? (
+              {showManualAstra ? (
                 <CommandPanel
                   form={form}
                   clinics={state?.clinics ?? []}
@@ -2731,13 +2757,13 @@ function DashboardModule({
       icon: Cloud
     },
     {
-      title: "Docker local",
-      body: "Agenda, caja, pacientes y conectores sensibles dentro de la clinica.",
+      title: "Conectores locales",
+      body: "Sincronizacion y servicios opcionales de cada clinica.",
       icon: Building2
     },
     {
-      title: "OpenClaw",
-      body: "Automatizaciones con trazabilidad y aprobacion humana.",
+      title: "Astra GPT en Vercel",
+      body: "Tareas asistidas con trazabilidad y aprobacion humana.",
       icon: Bot
     }
   ];
@@ -3000,7 +3026,7 @@ function AgendaModule({
               <span>{money(agendaTotals.honorarium, "CRC")} honorarios</span>
             </div>
             <div className="button-row">
-              <button className="btn" type="button" onClick={onPrepareAgendaReview} disabled={busy} title="Revisar agenda con OpenClaw">
+              <button className="btn" type="button" onClick={onPrepareAgendaReview} disabled={busy} title="Revisar agenda con Astra">
                 <Bot size={18} />
                 {busy ? "Revisando" : "Revisar"}
               </button>
@@ -5541,7 +5567,7 @@ function MedicalDictationPanel({
           disabled={busy || !summaryReady}
         >
           <Bot size={18} />
-          Revisar con OpenClaw
+          Revisar con Astra GPT
         </button>
       </div>
     </div>
@@ -6168,7 +6194,7 @@ function CashModule({
               </div>
 
               <div className="button-row">
-                <button className="btn" type="button" onClick={() => onPrepareCashClose(selectedSummary.period)} disabled={busy} title="Preparar cierre con OpenClaw">
+                <button className="btn" type="button" onClick={() => onPrepareCashClose(selectedSummary.period)} disabled={busy} title="Preparar cierre con Astra">
                   <Bot size={18} />
                   {busy ? "Preparando" : "Preparar cierre"}
                 </button>
@@ -6666,7 +6692,7 @@ function AutomationsModule({
         />
       ) : null}
 
-      <Panel icon={Bot} title="Automatizaciones OpenClaw">
+      <Panel icon={Bot} title="Automatizaciones Astra GPT">
         <div className="surface-list">
           {automations.map((template) => (
             <div className="surface-row automation-row" key={template.id}>
@@ -6883,7 +6909,7 @@ function ExecutionPanel({ execution, result, busy }: { execution: ExecutionState
           : "listo";
 
   return (
-    <section className="execution-console" aria-label="Ultima ejecucion OpenClaw">
+    <section className="execution-console" aria-label="Ultima ejecucion de Astra">
       <div className="execution-summary">
         <div className={`icon-tile ${iconClass}`}>
           {execution.status === "completed" ? <CheckCircle2 size={20} /> : <Bot size={20} />}
@@ -6907,7 +6933,7 @@ function ExecutionPanel({ execution, result, busy }: { execution: ExecutionState
         </div>
       </div>
       <details className="execution-details">
-        <summary>Trazabilidad OpenClaw</summary>
+        <summary>Trazabilidad Astra GPT</summary>
         <pre className="result-box">{result}</pre>
       </details>
     </section>
@@ -6916,7 +6942,7 @@ function ExecutionPanel({ execution, result, busy }: { execution: ExecutionState
 
 function NodePanel({ health, result }: { health: HealthState | null; result: string }) {
   return (
-    <Panel icon={Bot} title="Nodo local">
+    <Panel icon={Building2} title="Nodo de sincronizacion">
       <div className="sync-box">
         <div className="sync-meta">
           <div className="sync-line">
@@ -6924,12 +6950,6 @@ function NodePanel({ health, result }: { health: HealthState | null; result: str
           </div>
           <div className="sync-line">
             Clinica <strong>{health?.clinic?.name ?? "Pendiente"}</strong>
-          </div>
-          <div className="sync-line">
-            OpenClaw <strong>{health?.openclaw?.mode ?? "mock"}</strong>
-          </div>
-          <div className="sync-line">
-            Gateway <strong>{health?.openclaw?.reachable ? "Disponible" : "Mock/local"}</strong>
           </div>
           <div className="sync-line">
             Estado{" "}
@@ -6967,7 +6987,7 @@ function CommandPanel({
   onSubmit: () => void;
 }) {
   return (
-    <Panel icon={ClipboardList} title="Orden manual">
+    <Panel icon={ClipboardList} title="Orden manual para Astra">
       <div className="command-form">
         <div className="field-grid">
           <div className="field">
@@ -7018,7 +7038,7 @@ function CommandPanel({
           <textarea id="prompt" value={form.prompt} onChange={(event) => onChange({ ...form, prompt: event.target.value })} />
         </div>
 
-        <button className="btn primary" onClick={onSubmit} disabled={busy} title="Enviar tarea al nodo local">
+        <button className="btn primary" onClick={onSubmit} disabled={busy} title="Enviar tarea a Astra GPT en Vercel">
           <Play size={18} />
           {busy ? "Ejecutando" : "Ejecutar"}
         </button>

@@ -5,7 +5,7 @@ const siteUrl = "https://www.7openclinic.com";
 const siteName = "OpenClinic";
 const siteTitle = "OpenClinic | Plataforma de medicina digital para clínicas";
 const siteDescription =
-  "OpenClinic conecta agenda, pacientes, caja, reportes médicos por voz y automatización local segura para clínicas modernas.";
+  "OpenClinic conecta agenda, pacientes, caja y reportes médicos por voz con Astra GPT desde la nube.";
 const socialImage = "/images/openclinic-social-preview-whatsapp.jpg";
 const socialImageUrl = `${siteUrl}${socialImage}`;
 
@@ -26,7 +26,7 @@ export const metadata: Metadata = {
     "reportes médicos por voz",
     "agenda médica",
     "caja clínica",
-    "OpenClaw",
+    "Astra GPT",
     "7openclinic"
   ],
   authors: [{ name: siteName, url: siteUrl }],
@@ -125,7 +125,7 @@ const structuredData = {
         "Agenda médica",
         "Reportes médicos por voz",
         "Caja y cierres contables",
-        "Automatización local segura por clínica"
+        "Asistente Astra GPT en la nube"
       ]
     }
   ]
