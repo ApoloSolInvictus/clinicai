@@ -2152,6 +2152,87 @@ body::-webkit-scrollbar-thumb {
   align-content: start;
 }
 
+.auth-mode-switch {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+  padding: 4px;
+  border: 1px solid rgba(147, 197, 253, 0.2);
+  border-radius: 8px;
+  background: rgba(2, 6, 23, 0.58);
+}
+
+.auth-mode-switch button {
+  display: flex;
+  min-width: 0;
+  min-height: 38px;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 8px 10px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  color: #c7d9eb;
+  background: transparent;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.auth-mode-switch button.active {
+  border-color: rgba(56, 189, 248, 0.48);
+  color: #ffffff;
+  background: rgba(14, 165, 233, 0.22);
+}
+
+.auth-google-button {
+  justify-content: center;
+}
+
+.google-g {
+  display: inline-grid;
+  width: 20px;
+  aspect-ratio: 1;
+  place-items: center;
+  border-radius: 50%;
+  color: #ffffff;
+  background: #4285f4;
+  font-weight: 900;
+}
+
+.auth-text-button {
+  display: inline-flex;
+  align-items: center;
+  justify-self: center;
+  gap: 7px;
+  padding: 4px;
+  border: 0;
+  color: #a7c4df;
+  background: transparent;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.auth-footnote {
+  margin: 0;
+  color: #a7c4df;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.auth-notice {
+  padding: 10px 12px;
+  border: 1px solid rgba(56, 189, 248, 0.28);
+  border-radius: 8px;
+  color: #d8f2ff;
+  background: rgba(14, 165, 233, 0.12);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
 .auth-status-card {
   min-height: 240px;
 }
@@ -2168,6 +2249,151 @@ body::-webkit-scrollbar-thumb {
   color: #fecdd3;
   background: rgba(225, 29, 72, 0.14);
   font-size: 13px;
+}
+
+.patient-dashboard,
+.patient-portal-grid {
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+}
+
+.patient-dashboard-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  padding: 8px 2px;
+}
+
+.patient-dashboard-heading h2 {
+  margin-top: 5px;
+  color: #f3f8ff;
+  font-size: 25px;
+}
+
+.patient-dashboard-heading p {
+  max-width: 620px;
+  margin-top: 6px;
+  color: var(--muted);
+  line-height: 1.5;
+}
+
+.patient-dashboard-stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.patient-dashboard-stats > div {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+  padding: 15px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+}
+
+.patient-dashboard-stats strong {
+  color: #f8fbff;
+  font-size: 22px;
+}
+
+.patient-dashboard-stats span {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.patient-dashboard-columns {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  align-items: start;
+}
+
+.portal-profile-form,
+.portal-booking-form {
+  display: grid;
+  gap: 14px;
+}
+
+.field-wide {
+  grid-column: 1 / -1;
+}
+
+.clinic-application-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 14px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.clinic-application-row:last-child {
+  border-bottom: 0;
+}
+
+.clinic-application-row > div:first-child {
+  min-width: 0;
+}
+
+.clinic-application-row p,
+.clinic-application-row small {
+  display: block;
+  margin-top: 4px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.clinic-application-row small {
+  font-size: 12px;
+}
+
+.portal-report-row {
+  padding: 12px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.portal-report-row:last-child {
+  border-bottom: 0;
+}
+
+.portal-report-row summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  cursor: pointer;
+}
+
+.portal-report-row summary > span:first-child {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.portal-report-row summary strong,
+.portal-report-row summary small {
+  overflow-wrap: anywhere;
+}
+
+.portal-report-row summary small {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.portal-report-content {
+  display: grid;
+  gap: 8px;
+  margin-top: 12px;
+  padding: 12px;
+  border-radius: 6px;
+  color: #e4eef9;
+  background: rgba(14, 165, 233, 0.08);
+  line-height: 1.55;
+  overflow-wrap: anywhere;
 }
 
 .muted-text {
@@ -2356,7 +2582,8 @@ body::-webkit-scrollbar-thumb {
   .cash-support-grid,
   .cash-method-grid,
   .cash-grid,
-  .role-grid {
+  .role-grid,
+  .patient-dashboard-columns {
     grid-template-columns: 1fr;
   }
 }
@@ -2377,6 +2604,20 @@ body::-webkit-scrollbar-thumb {
 
   .auth-hero-copy p {
     font-size: 16px;
+  }
+
+  .patient-dashboard-heading,
+  .clinic-application-row {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .patient-dashboard-stats {
+    grid-template-columns: 1fr;
+  }
+
+  .clinic-application-row .button-row {
+    flex-wrap: wrap;
   }
 
   .auth-card {

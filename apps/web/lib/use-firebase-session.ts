@@ -2,20 +2,26 @@
 
 import { useEffect, useState } from "react";
 import {
+  createUserWithEmailAndPassword,
   getIdTokenResult,
+  GoogleAuthProvider,
   onAuthStateChanged,
+  reload,
+  sendEmailVerification,
   sendPasswordResetEmail,
   signInWithEmailAndPassword,
-  signOut
+  signInWithPopup,
+  signOut,
+  updateProfile
 } from "firebase/auth";
 import type { User } from "firebase/auth";
 import { getFirebaseClientAuth, isFirebaseClientConfigured } from "./firebase-client";
-import { getDemoUserRoleProfile } from "./demo-user-roles";
 
 export type FirebaseUserProfile = {
   uid: string;
   email: string | null;
   displayName: string | null;
+  emailVerified: boolean;
   role: string;
   clinicIds: string[];
   allClinics: boolean;
@@ -37,6 +43,7 @@ const localDevProfile: FirebaseUserProfile = {
   uid: "local-dev",
   email: "local-dev@example.local",
   displayName: "Local Dev",
+  emailVerified: true,
   role: "platform-admin",
   clinicIds: ["clinic-san-jose"],
   allClinics: true
@@ -46,14 +53,14 @@ const localDevUser = {
   uid: localDevProfile.uid,
   email: localDevProfile.email,
   displayName: localDevProfile.displayName,
+  emailVerified: true,
   getIdToken: async () => "local-dev"
 } as unknown as User;
 
 async function profileFromUser(user: User): Promise<FirebaseUserProfile> {
   const token = await getIdTokenResult(user);
   const claimedRole = typeof token.claims.role === "string" ? token.claims.role : "";
-  const demoRole = getDemoUserRoleProfile(user.email);
-  const role = demoRole?.role ?? (claimedRole || "clinic-user");
+  const role = claimedRole || "unregistered";
   const allClinics = token.claims.allClinics === true || role === "platform-admin" || role === "super-admin";
   const clinicIds = Array.from(
     new Set([
@@ -66,7 +73,8 @@ async function profileFromUser(user: User): Promise<FirebaseUserProfile> {
   return {
     uid: user.uid,
     email: user.email,
-    displayName: user.displayName ?? demoRole?.name ?? null,
+    displayName: user.displayName,
+    emailVerified: user.emailVerified,
     role,
     clinicIds,
     allClinics
@@ -105,11 +113,41 @@ export function useFirebaseSession() {
   }, [authDisabled]);
 
   async function login(email: string, password: string) {
-    if (authDisabled) return;
+    if (authDisabled) return localDevUser;
     const auth = getFirebaseClientAuth();
     if (!auth) throw new Error("Firebase no esta configurado.");
     setError(null);
-    await signInWithEmailAndPassword(auth, email, password);
+    return (await signInWithEmailAndPassword(auth, email, password)).user;
+  }
+
+  async function registerWithEmail(email: string, password: string, displayName: string) {
+    if (authDisabled) throw new Error("El registro publico requiere Firebase Auth activo.");
+    const auth = getFirebaseClientAuth();
+    if (!auth) throw new Error("Firebase no esta configurado.");
+    const user = (await createUserWithEmailAndPassword(auth, email, password)).user;
+    await updateProfile(user, { displayName });
+    await sendEmailVerification(user);
+    return user;
+  }
+
+  async function signInWithGoogle() {
+    if (authDisabled) throw new Error("Google Auth requiere Firebase Auth activo.");
+    const auth = getFirebaseClientAuth();
+    if (!auth) throw new Error("Firebase no esta configurado.");
+    const provider = new GoogleAuthProvider();
+    provider.setCustomParameters({ prompt: "select_account" });
+    return (await signInWithPopup(auth, provider)).user;
+  }
+
+  async function refreshProfile(targetUser?: User) {
+    const currentUser = targetUser ?? getFirebaseClientAuth()?.currentUser;
+    if (!currentUser) return null;
+    await reload(currentUser);
+    await currentUser.getIdToken(true);
+    const nextProfile = await profileFromUser(currentUser);
+    setUser(currentUser);
+    setProfile(nextProfile);
+    return nextProfile;
   }
 
   async function logout() {
@@ -126,10 +164,18 @@ export function useFirebaseSession() {
     await sendPasswordResetEmail(auth, email);
   }
 
-  async function getAuthHeaders(): Promise<Record<string, string>> {
+  async function resendVerification(user?: User) {
+    if (authDisabled) return;
+    const currentUser = user ?? getFirebaseClientAuth()?.currentUser;
+    if (!currentUser) throw new Error("Inicia sesion para reenviar la verificacion.");
+    await sendEmailVerification(currentUser);
+  }
+
+  async function getAuthHeaders(targetUser?: User): Promise<Record<string, string>> {
     if (authDisabled) return {};
-    if (!user) throw new Error("Sesion requerida.");
-    const token = await user.getIdToken();
+    const currentUser = targetUser ?? user;
+    if (!currentUser) throw new Error("Sesion requerida.");
+    const token = await currentUser.getIdToken();
     return { authorization: `Bearer ${token}` };
   }
 
@@ -140,8 +186,12 @@ export function useFirebaseSession() {
     profile,
     error,
     login,
+    registerWithEmail,
+    signInWithGoogle,
+    refreshProfile,
     logout,
     resetPassword,
+    resendVerification,
     getAuthHeaders
   };
 }

@@ -34,13 +34,11 @@ export const demoUserRolesByEmail: Record<string, DemoUserRoleProfile> = {
   }
 };
 
-export function getDemoUserRoleProfile(email: string | null | undefined) {
-  return email ? demoUserRolesByEmail[email.trim().toLowerCase()] : undefined;
-}
-
 export function roleLabel(role: string) {
   const demoProfile = Object.values(demoUserRolesByEmail).find((item) => item.role === role);
   if (demoProfile) return demoProfile.name;
+  if (role === "patient") return "Paciente";
+  if (role === "clinic-pending") return "Clinica en revision";
   if (role === "platform-admin") return "Admin Plataforma";
   if (role === "super-admin") return "Super Admin";
   return role;

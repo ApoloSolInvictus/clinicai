@@ -15,9 +15,9 @@ Para ejecutar tareas con Astra en desarrollo, configura `OPENAI_API_KEY` en `app
 
 - `OPENAI_API_KEY`: llave privada para las funciones server-side.
 - `OPENAI_MODEL`: modelo opcional; predeterminado `gpt-6.2-astra`.
-- `OPENCLINIC_CLINIC_IDS`: IDs de clinicas separados por comas.
-- `OPENCLINIC_CLINICS_JSON`: nombres/regiones opcionales por clinica.
 - `NEXT_PUBLIC_FIREBASE_*` y `FIREBASE_*`: autenticacion, Firestore y Storage.
+
+El registro publico admite cuentas de clinica (sujetas a aprobacion de plataforma) y pacientes. Los pacientes acceden unicamente a expedientes vinculados por invitacion aceptada, con correo verificado y documento coincidente. El catalogo de clinicas registradas se persiste en Firestore.
 
 ## Flujo Astra
 

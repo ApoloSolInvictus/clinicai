@@ -6,9 +6,10 @@ La Web App usa Firebase Auth para iniciar sesion y Firebase Admin para verificar
 
 1. Crea un proyecto en Firebase.
 2. En Authentication, habilita `Email/Password`.
-3. En Firestore Database, crea una base en modo produccion para persistir pacientes, medicos, citas, caja y reportes.
-4. Crea una Web App dentro del proyecto.
-5. Copia la configuracion web a las variables `NEXT_PUBLIC_FIREBASE_*`.
+3. En Authentication, habilita el proveedor `Google` y agrega los dominios locales/de produccion en Authorized domains.
+4. En Firestore Database, crea una base en modo produccion para persistir pacientes, medicos, citas, caja y reportes.
+5. Crea una Web App dentro del proyecto.
+6. Copia la configuracion web a las variables `NEXT_PUBLIC_FIREBASE_*`.
 
 ## 2. Variables en Vercel
 
@@ -44,16 +45,17 @@ OPENCLINIC_STATE_DOCUMENT=central-state
 
 La app guarda el estado central en Firestore usando Firebase Admin. Si las credenciales `FIREBASE_*` no existen, desarrollo local cae a memoria; en produccion, configura Firestore para que los registros nuevos no se pierdan entre reinicios o redeploys.
 
-## 3. Registro de clinicas
+## 3. Registro publico y aprobacion
 
-Configura `OPENCLINIC_CLINIC_IDS` con IDs separados por comas. Para personalizar los nombres y regiones, usa `OPENCLINIC_CLINICS_JSON`:
+El formulario publico crea cuentas de clinica o paciente con correo/clave o Google. El correo/password debe verificarse antes de activar una cuenta.
 
-```json
-{
-  "clinic-san-jose": { "name": "Clinica San Jose", "region": "Costa Rica" },
-  "clinic-escazu": { "name": "Clinica Escazu", "region": "Costa Rica" }
-}
-```
+- Una nueva clinica queda en `openclinicClinicApplications` con estado `pending`; no recibe acceso a expedientes hasta que un `platform-admin` la apruebe en Configuracion.
+- Al aprobar, su sede se agrega al estado central de Firestore y Firebase asigna `clinic-admin` limitado a ese `clinicId`.
+- El perfil de paciente se guarda en `openclinicPatientPortalProfiles`. Las clinicas crean invitaciones desde Pacientes; el paciente debe aceptar con correo verificado y documento coincidente.
+- Las invitaciones se guardan en `openclinicClinicInvitations`. La aceptacion crea una relacion exacta entre `uid`, `clinicId` y `patientId`.
+- El estado operativo sigue en `openclinic/central-state`. Los nuevos registros no dependen de variables de clinicas en Vercel; `OPENCLINIC_CLINIC_IDS`/`OPENCLINIC_CLINICS_JSON` solo sirven para inicializar sedes preexistentes o demos.
+
+El portal de pacientes solo devuelve sus perfiles vinculados, citas y reportes/instrucciones aprobados o enviados. No expone tareas, eventos internos ni datos de caja. Las solicitudes de cita usan servicios y horarios verificados y quedan pendientes de confirmacion de la clinica.
 
 ## 4. Claims de usuario
 
@@ -85,6 +87,8 @@ npm run firebase:claims --workspace apps/web -- admin@infiniti-ia.com clinic-san
 ```
 
 El usuario debe cerrar sesion y volver a entrar para recibir claims nuevos.
+
+Las cuentas publicas no pueden asignarse roles clinicos a si mismas. Las solicitudes de clinica requieren aprobacion de plataforma; el registro de paciente solo asigna el rol `patient` y no da acceso a una sede hasta aceptar una invitacion.
 
 ## 5. Modo local
 

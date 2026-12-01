@@ -9,6 +9,7 @@ import {
   Building2,
   CalendarCheck,
   CalendarDays,
+  CalendarPlus,
   CheckCircle2,
   ClipboardList,
   Clock3,
@@ -38,6 +39,7 @@ import {
   Square,
   Trash2,
   UserCog,
+  UserPlus,
   UserRound,
   Users,
   Wand2,
@@ -46,6 +48,7 @@ import {
 import type { LucideIcon } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
+import type { User } from "firebase/auth";
 import { getDownloadURL, ref, uploadBytesResumable } from "firebase/storage";
 import type { UploadTaskSnapshot } from "firebase/storage";
 import type {
@@ -85,7 +88,48 @@ type ModuleId =
   | "caja"
   | "reportes"
   | "automatizaciones"
-  | "configuracion";
+  | "configuracion"
+  | "portal";
+
+type RegistrationType = "clinic" | "patient";
+
+type RegistrationForm = {
+  clinicName: string;
+  ownerName: string;
+  region: string;
+  phone: string;
+  fullName: string;
+  documentId: string;
+  birthDate: string;
+  whatsapp: string;
+  address: string;
+};
+
+type PatientPortalData = {
+  profile: {
+    fullName: string;
+    email: string;
+    documentId: string;
+    birthDate: string;
+    phone: string;
+    whatsapp: string;
+    address: string;
+    clinicLinks: { clinicId: string; patientId: string; status: "active"; acceptedAt: string }[];
+  };
+  invitations: { id: string; clinicId: string; clinicName: string; patientName: string; createdAt: string }[];
+};
+
+type ClinicApplication = {
+  id: string;
+  clinicId: string;
+  clinicName: string;
+  ownerName: string;
+  email: string;
+  region: string;
+  phone: string;
+  status: "pending";
+  submittedAt: string;
+};
 
 type NavItem = {
   id: ModuleId;
@@ -427,10 +471,11 @@ const navItems: NavItem[] = [
   { id: "caja", icon: BadgeDollarSign, label: "Caja" },
   { id: "reportes", icon: BarChart3, label: "Reportes" },
   { id: "automatizaciones", icon: Bot, label: "Automatizaciones" },
-  { id: "configuracion", icon: Settings, label: "Configuracion" }
+  { id: "configuracion", icon: Settings, label: "Configuracion" },
+  { id: "portal", icon: HeartPulse, label: "Mi portal" }
 ];
 
-const allModuleIds = navItems.map((item) => item.id);
+const allModuleIds = navItems.filter((item) => item.id !== "portal").map((item) => item.id);
 
 const roleModuleAccess: Record<string, ModuleId[]> = {
   "platform-admin": allModuleIds,
@@ -439,7 +484,8 @@ const roleModuleAccess: Record<string, ModuleId[]> = {
   medico: ["dashboard", "agenda", "pacientes", "medicos", "reportes", "automatizaciones"],
   cajera: ["dashboard", "agenda", "pacientes", "caja", "reportes", "automatizaciones"],
   contador: ["dashboard", "caja", "reportes", "automatizaciones"],
-  recepcion: ["dashboard", "agenda", "pacientes", "automatizaciones"]
+  recepcion: ["dashboard", "agenda", "pacientes", "automatizaciones"],
+  patient: ["dashboard", "portal"]
 };
 
 function getAllowedModules(role: string | null | undefined) {
@@ -471,7 +517,8 @@ const moduleCopy: Record<ModuleId, string> = {
   caja: "Cierres y control financiero",
   reportes: "Entregables para administracion",
   automatizaciones: "Ordenes listas para Astra",
-  configuracion: "Clinicas, roles y acceso"
+  configuracion: "Clinicas, roles y acceso",
+  portal: "Mis reportes, citas y datos personales"
 };
 
 const intentLabels: Record<TaskIntent, string> = {
@@ -1093,6 +1140,22 @@ export default function Home() {
   const [loginEmail, setLoginEmail] = useState("");
   const [loginPassword, setLoginPassword] = useState("");
   const [loginError, setLoginError] = useState("");
+  const [authMode, setAuthMode] = useState<"login" | "register">("login");
+  const [registrationType, setRegistrationType] = useState<RegistrationType>("patient");
+  const [registrationForm, setRegistrationForm] = useState<RegistrationForm>({
+    clinicName: "",
+    ownerName: "",
+    region: "Costa Rica",
+    phone: "",
+    fullName: "",
+    documentId: "",
+    birthDate: "",
+    whatsapp: "",
+    address: ""
+  });
+  const [portalData, setPortalData] = useState<PatientPortalData | null>(null);
+  const [clinicApplications, setClinicApplications] = useState<ClinicApplication[]>([]);
+  const [portalMessage, setPortalMessage] = useState("");
   const [form, setForm] = useState<TaskForm>({
     clinicId: "clinic-san-jose",
     intent: "agenda" as TaskIntent,
@@ -1115,7 +1178,7 @@ export default function Home() {
   const clinicReports = state?.reports.filter((item) => item.clinicId === clinicId) ?? [];
   const clinicAutomations = state?.automations.filter((item) => item.clinicId === clinicId) ?? [];
   const clinicEvents = state?.events.filter((item) => item.clinicId === clinicId).slice(0, 6) ?? [];
-  const currentRole = session.profile?.role ?? "clinic-user";
+  const currentRole = session.profile?.role ?? "unregistered";
   const allowedModules = useMemo(() => getAllowedModules(currentRole), [currentRole]);
   const visibleNavItems = useMemo(() => navItems.filter((item) => allowedModules.includes(item.id)), [allowedModules]);
   const visibleAutomations = useMemo(
@@ -1130,9 +1193,9 @@ export default function Home() {
     }
   }, [activeModule, allowedModules]);
 
-  async function loadState() {
+  async function loadState(targetUser?: User) {
     const response = await fetch("/api/state", {
-      headers: await session.getAuthHeaders(),
+      headers: await session.getAuthHeaders(targetUser),
       cache: "no-store"
     });
     const payload = await response.json();
@@ -1142,6 +1205,88 @@ export default function Home() {
       const hasClinic = payload.clinics?.some((clinic: { id: string }) => clinic.id === current.clinicId);
       return hasClinic || !payload.clinics?.[0]?.id ? current : { ...current, clinicId: payload.clinics[0].id };
     });
+  }
+
+  async function loadPortalData(targetUser?: User) {
+    const response = await fetch("/api/portal", {
+      headers: await session.getAuthHeaders(targetUser),
+      cache: "no-store"
+    });
+    const payload = await response.json();
+    if (!response.ok) throw new Error(payload?.error ?? "No se pudo cargar el portal.");
+    setPortalData(payload as PatientPortalData);
+  }
+
+  async function loadClinicApplications(targetUser?: User) {
+    const response = await fetch("/api/clinic-applications", {
+      headers: await session.getAuthHeaders(targetUser),
+      cache: "no-store"
+    });
+    const payload = await response.json();
+    if (!response.ok) throw new Error(payload?.error ?? "No se pudieron cargar las solicitudes.");
+    setClinicApplications(Array.isArray(payload.applications) ? payload.applications : []);
+  }
+
+  async function completePendingRegistration(targetUser: User, quiet = false) {
+    if (!targetUser.emailVerified) return;
+    try {
+      const response = await fetch("/api/auth/complete-registration", {
+        method: "POST",
+        headers: await session.getAuthHeaders(targetUser)
+      });
+      const payload = await response.json();
+      if (!response.ok) throw new Error(payload?.error ?? "No se pudo activar el registro.");
+      const profile = await session.refreshProfile(targetUser);
+      if (profile?.role === "patient") {
+        await Promise.all([loadState(targetUser), loadPortalData(targetUser)]);
+      }
+      if (!quiet && payload.completed) {
+        setLoginError(profile?.role === "clinic-pending"
+          ? "Solicitud enviada. El equipo de OpenClinic revisara la clinica antes de activar el acceso."
+          : "Registro de paciente completado.");
+      }
+    } catch (error) {
+      if (!quiet) setLoginError(error instanceof Error ? error.message : "No se pudo activar el registro.");
+    }
+  }
+
+  async function submitRegistration(targetUser: User) {
+    const payload = registrationType === "clinic"
+      ? {
+          accountType: "clinic",
+          clinicName: registrationForm.clinicName,
+          ownerName: registrationForm.ownerName,
+          region: registrationForm.region,
+          phone: registrationForm.phone
+        }
+      : {
+          accountType: "patient",
+          fullName: registrationForm.fullName,
+          documentId: registrationForm.documentId,
+          birthDate: registrationForm.birthDate,
+          phone: registrationForm.phone,
+          whatsapp: registrationForm.whatsapp,
+          address: registrationForm.address
+        };
+    const response = await fetch("/api/auth/register", {
+      method: "POST",
+      headers: { ...(await session.getAuthHeaders(targetUser)), "content-type": "application/json" },
+      body: JSON.stringify(payload)
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result?.error ?? "No se pudo enviar el registro.");
+    if (result.requiresEmailVerification) {
+      await session.refreshProfile(targetUser);
+      setLoginError("Te enviamos un enlace de verificacion. Confirma tu correo y vuelve para activar la cuenta.");
+      return;
+    }
+    const profile = await session.refreshProfile(targetUser);
+    if (profile?.role === "patient") {
+      await Promise.all([loadState(targetUser), loadPortalData(targetUser)]);
+      setLoginError("");
+    } else {
+      setLoginError("Solicitud enviada. El administrador de OpenClinic debe aprobar la clinica antes de activar el acceso.");
+    }
   }
 
   async function pingAstra() {
@@ -2033,22 +2178,147 @@ export default function Home() {
   }
 
   useEffect(() => {
-    if (!session.loading && session.user) {
-      void pingAstra();
+    if (!session.loading && session.user && session.profile) {
+      if (["unregistered", "clinic-pending", "clinic-rejected"].includes(session.profile.role)) return;
+      if (session.profile.role !== "patient") void pingAstra();
       loadState().catch((error) => {
         setResult(error instanceof Error ? error.message : "No se pudo iniciar la sesion operativa.");
       });
+      if (session.profile.role === "patient") {
+        loadPortalData().catch((error) => setPortalMessage(error instanceof Error ? error.message : "No se pudo cargar el portal."));
+      }
+      if (session.profile.role === "platform-admin" || session.profile.role === "super-admin") {
+        loadClinicApplications().catch((error) => setResult(error instanceof Error ? error.message : "No se pudieron cargar solicitudes de clinica."));
+      }
     }
-  }, [session.loading, session.user?.uid]);
+  }, [session.loading, session.user?.uid, session.profile?.role]);
 
   async function handleLogin(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setLoginError("");
     try {
-      await session.login(loginEmail, loginPassword);
+      const user = await session.login(loginEmail, loginPassword);
+      await completePendingRegistration(user, true);
     } catch (error) {
       setLoginError(error instanceof Error ? error.message : "No se pudo iniciar sesion.");
     }
+  }
+
+  async function handleGoogleAuth() {
+    setLoginError("");
+    if (authMode === "register") {
+      const requiredFields = registrationType === "clinic"
+        ? [registrationForm.clinicName, registrationForm.ownerName, registrationForm.region]
+        : [registrationForm.fullName, registrationForm.documentId];
+      if (requiredFields.some((value) => !value.trim())) {
+        setLoginError("Completa los datos requeridos antes de continuar con Google.");
+        return;
+      }
+    }
+    try {
+      const user = await session.signInWithGoogle();
+      if (authMode === "register") await submitRegistration(user);
+      else await completePendingRegistration(user, true);
+    } catch (error) {
+      setLoginError(error instanceof Error ? error.message : "No se pudo continuar con Google.");
+    }
+  }
+
+  async function handleRegistration(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setLoginError("");
+    try {
+      const displayName = registrationType === "clinic" ? registrationForm.ownerName : registrationForm.fullName;
+      const user = await session.registerWithEmail(loginEmail, loginPassword, displayName);
+      await submitRegistration(user);
+    } catch (error) {
+      setLoginError(error instanceof Error ? error.message : "No se pudo crear la cuenta.");
+    }
+  }
+
+  async function refreshAccountAccess() {
+    if (!session.user) return;
+    const profile = await session.refreshProfile(session.user);
+    if (profile?.emailVerified) await completePendingRegistration(session.user);
+    else {
+      setLoginError("Aun no aparece la verificacion del correo. Abre el enlace enviado y vuelve a intentar.");
+    }
+  }
+
+  async function resendVerificationEmail() {
+    try {
+      await session.resendVerification(session.user ?? undefined);
+      setLoginError("Enlace de verificación enviado otra vez.");
+    } catch (error) {
+      setLoginError(error instanceof Error ? error.message : "No se pudo reenviar el correo.");
+    }
+  }
+
+  async function reviewClinicApplication(applicationId: string, decision: "approve" | "reject") {
+    const response = await fetch("/api/clinic-applications", {
+      method: "PATCH",
+      headers: { ...(await session.getAuthHeaders()), "content-type": "application/json" },
+      body: JSON.stringify({ applicationId, decision })
+    });
+    const payload = await response.json();
+    if (!response.ok) throw new Error(payload?.error ?? "No se pudo revisar la solicitud.");
+    setClinicApplications((current) => current.filter((item) => item.id !== applicationId));
+    await loadState();
+  }
+
+  async function invitePortalPatient(patientId: string) {
+    const response = await fetch("/api/portal/invitations", {
+      method: "POST",
+      headers: { ...(await session.getAuthHeaders()), "content-type": "application/json" },
+      body: JSON.stringify({ patientId })
+    });
+    const payload = await response.json();
+    if (!response.ok) throw new Error(payload?.error ?? "No se pudo crear la invitacion.");
+    return payload.message as string;
+  }
+
+  async function answerPortalInvitation(invitationId: string, decision: "accept" | "decline") {
+    const response = await fetch("/api/portal/invitations", {
+      method: "PATCH",
+      headers: { ...(await session.getAuthHeaders()), "content-type": "application/json" },
+      body: JSON.stringify({ invitationId, decision })
+    });
+    const payload = await response.json();
+    if (!response.ok) throw new Error(payload?.error ?? "No se pudo responder a la invitacion.");
+    await Promise.all([loadState(), loadPortalData()]);
+    setPortalMessage(decision === "accept" ? "Clínica vinculada a tu portal." : "Invitación rechazada.");
+  }
+
+  async function savePortalProfile(profile: Pick<RegistrationForm, "fullName" | "birthDate" | "phone" | "whatsapp" | "address">) {
+    const response = await fetch("/api/portal", {
+      method: "PATCH",
+      headers: { ...(await session.getAuthHeaders()), "content-type": "application/json" },
+      body: JSON.stringify({
+        fullName: profile.fullName,
+        birthDate: profile.birthDate,
+        phone: profile.phone,
+        whatsapp: profile.whatsapp,
+        address: profile.address
+      })
+    });
+    const payload = await response.json();
+    if (!response.ok) throw new Error(payload?.error ?? "No se pudo guardar el perfil.");
+    setPortalData((current) => current ? { ...current, profile: { ...current.profile, ...payload.profile } } : current);
+    await loadState();
+    setPortalMessage("Datos personales actualizados.");
+  }
+
+  async function requestPortalAppointment(input: { clinicId: string; serviceId: string; doctorId: string; startsAt: string }) {
+    const response = await fetch("/api/portal/appointments", {
+      method: "POST",
+      headers: { ...(await session.getAuthHeaders()), "content-type": "application/json" },
+      body: JSON.stringify(input)
+    });
+    const payload = await response.json();
+    if (!response.ok) throw new Error(payload?.error ?? "No se pudo solicitar la cita.");
+    setState(payload.state as CentralState);
+    setPortalMessage("Solicitud enviada a la clínica. Queda pendiente de confirmación.");
+    return payload.appointment as AppointmentRecord;
   }
 
   async function handlePasswordReset() {
@@ -2136,17 +2406,103 @@ export default function Home() {
     );
   }
 
+  if (session.user && session.profile?.role === "clinic-pending") {
+    return (
+      <AuthShell>
+        <div className="auth-card auth-status-card">
+          <div className="auth-mark"><Building2 size={28} /></div>
+          <h1>Solicitud recibida</h1>
+          <p className="muted-text">La clínica está en revisión. Al aprobarla, el usuario registrado recibirá el rol inicial de administrador de esa sede.</p>
+          {loginError ? <div className="auth-notice">{loginError}</div> : null}
+          <div className="button-row">
+            <button className="btn primary" type="button" onClick={refreshAccountAccess}><RefreshCw size={18} />Actualizar acceso</button>
+            <button className="btn" type="button" onClick={session.logout}><LogOut size={18} />Salir</button>
+          </div>
+        </div>
+      </AuthShell>
+    );
+  }
+
+  if (session.user && session.profile?.role === "clinic-rejected") {
+    return (
+      <AuthShell>
+        <div className="auth-card auth-status-card">
+          <div className="auth-mark"><Building2 size={28} /></div>
+          <h1>Solicitud no aprobada</h1>
+          <p className="muted-text">La solicitud de clínica fue rechazada. Contacta a OpenClinic para conocer los siguientes pasos.</p>
+          <button className="btn" type="button" onClick={session.logout}><LogOut size={18} />Salir</button>
+        </div>
+      </AuthShell>
+    );
+  }
+
+  if (session.user && session.profile?.role === "unregistered") {
+    return (
+      <AuthShell>
+        <div className="auth-card auth-status-card">
+          <div className="auth-mark"><Mail size={28} /></div>
+          <h1>{session.profile.emailVerified ? "Completa tu registro" : "Verifica tu correo"}</h1>
+          <p className="muted-text">
+            {session.profile.emailVerified
+              ? "Esta cuenta todavía no tiene un perfil de clínica o paciente asignado. Si acabas de registrarte, continúa para activar la solicitud."
+              : "Te enviamos un enlace de verificación. Confirma tu correo y luego regresa para activar la cuenta."}
+          </p>
+          {loginError ? <div className="auth-notice">{loginError}</div> : null}
+          <div className="button-row">
+            <button className="btn primary" type="button" onClick={refreshAccountAccess}><RefreshCw size={18} />Continuar</button>
+            {!session.profile.emailVerified ? <button className="btn" type="button" onClick={resendVerificationEmail}><Mail size={18} />Reenviar correo</button> : null}
+            <button className="btn" type="button" onClick={session.logout}><LogOut size={18} />Salir</button>
+          </div>
+        </div>
+      </AuthShell>
+    );
+  }
+
   if (!session.user) {
     return (
       <AuthShell>
-        <form className="auth-card auth-form" onSubmit={handleLogin}>
+        <form className="auth-card auth-form" onSubmit={authMode === "login" ? handleLogin : handleRegistration}>
           <div className="auth-mark">
-            <LogIn size={28} />
+            {authMode === "login" ? <LogIn size={28} /> : <UserPlus size={28} />}
           </div>
           <div>
             <h1>OpenClinic</h1>
-            <p className="muted-text">Acceso clinico autorizado.</p>
+            <p className="muted-text">{authMode === "login" ? "Acceso seguro para clínicas y pacientes." : "Crea un acceso para una clínica o para tu portal personal."}</p>
           </div>
+          <div className="auth-mode-switch" role="tablist" aria-label="Tipo de acceso">
+            <button className={authMode === "login" ? "active" : ""} type="button" onClick={() => { setAuthMode("login"); setLoginError(""); }}>Entrar</button>
+            <button className={authMode === "register" ? "active" : ""} type="button" onClick={() => { setAuthMode("register"); setLoginError(""); }}>Crear cuenta</button>
+          </div>
+          {authMode === "register" ? (
+            <>
+              <div className="auth-mode-switch" role="tablist" aria-label="Tipo de cuenta">
+                <button className={registrationType === "clinic" ? "active" : ""} type="button" onClick={() => setRegistrationType("clinic")}><Building2 size={16} />Clínica</button>
+                <button className={registrationType === "patient" ? "active" : ""} type="button" onClick={() => setRegistrationType("patient")}><HeartPulse size={16} />Paciente</button>
+              </div>
+              {registrationType === "clinic" ? (
+                <>
+                  <div className="field"><label htmlFor="register-clinic-name">Nombre de la clínica</label><input id="register-clinic-name" value={registrationForm.clinicName} onChange={(event) => setRegistrationForm((form) => ({ ...form, clinicName: event.target.value }))} required maxLength={140} /></div>
+                  <div className="field"><label htmlFor="register-owner-name">Persona responsable</label><input id="register-owner-name" value={registrationForm.ownerName} onChange={(event) => setRegistrationForm((form) => ({ ...form, ownerName: event.target.value }))} required maxLength={140} /></div>
+                  <div className="field-grid">
+                    <div className="field"><label htmlFor="register-region">País o región</label><input id="register-region" value={registrationForm.region} onChange={(event) => setRegistrationForm((form) => ({ ...form, region: event.target.value }))} required maxLength={120} /></div>
+                    <div className="field"><label htmlFor="register-clinic-phone">Teléfono</label><input id="register-clinic-phone" type="tel" value={registrationForm.phone} onChange={(event) => setRegistrationForm((form) => ({ ...form, phone: event.target.value }))} maxLength={80} /></div>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div className="field"><label htmlFor="register-patient-name">Nombre completo</label><input id="register-patient-name" value={registrationForm.fullName} onChange={(event) => setRegistrationForm((form) => ({ ...form, fullName: event.target.value }))} required maxLength={140} /></div>
+                  <div className="field-grid">
+                    <div className="field"><label htmlFor="register-patient-id">Documento de identidad</label><input id="register-patient-id" value={registrationForm.documentId} onChange={(event) => setRegistrationForm((form) => ({ ...form, documentId: event.target.value }))} required maxLength={80} /></div>
+                    <div className="field"><label htmlFor="register-patient-birth">Fecha de nacimiento</label><input id="register-patient-birth" type="date" value={registrationForm.birthDate} onChange={(event) => setRegistrationForm((form) => ({ ...form, birthDate: event.target.value }))} /></div>
+                  </div>
+                  <div className="field-grid">
+                    <div className="field"><label htmlFor="register-patient-phone">Teléfono</label><input id="register-patient-phone" type="tel" value={registrationForm.phone} onChange={(event) => setRegistrationForm((form) => ({ ...form, phone: event.target.value }))} maxLength={80} /></div>
+                    <div className="field"><label htmlFor="register-patient-whatsapp">WhatsApp</label><input id="register-patient-whatsapp" type="tel" value={registrationForm.whatsapp} onChange={(event) => setRegistrationForm((form) => ({ ...form, whatsapp: event.target.value }))} maxLength={80} /></div>
+                  </div>
+                </>
+              )}
+            </>
+          ) : null}
           <div className="field">
             <label htmlFor="email">Correo</label>
             <input
@@ -2166,20 +2522,22 @@ export default function Home() {
               value={loginPassword}
               onChange={(event) => setLoginPassword(event.target.value)}
               autoComplete="current-password"
+              minLength={authMode === "register" ? 8 : undefined}
               required
             />
           </div>
           {loginError ? <div className="auth-error">{loginError}</div> : null}
-          <div className="button-row">
-            <button className="btn primary" type="submit" title="Entrar al sistema">
-              <LogIn size={18} />
-              Entrar
-            </button>
-            <button className="btn" type="button" onClick={handlePasswordReset} title="Enviar recuperacion">
-              <KeyRound size={18} />
-              Recuperar
-            </button>
-          </div>
+          <button className="btn primary" type="submit" title={authMode === "login" ? "Entrar al sistema" : "Crear cuenta"}>
+            {authMode === "login" ? <LogIn size={18} /> : <UserPlus size={18} />}
+            {authMode === "login" ? "Entrar con correo" : "Crear cuenta con correo"}
+          </button>
+          <button className="btn auth-google-button" type="button" onClick={handleGoogleAuth}>
+            <span className="google-g" aria-hidden="true">G</span>
+            {authMode === "login" ? "Continuar con Google" : "Registrarme con Google"}
+          </button>
+          {authMode === "login" ? (
+            <button className="auth-text-button" type="button" onClick={handlePasswordReset}><KeyRound size={16} />Recuperar contraseña</button>
+          ) : <p className="auth-footnote">Las clínicas quedan pendientes de revisión. Los pacientes necesitarán aceptar una invitación para vincular su historial.</p>}
         </form>
       </AuthShell>
     );
@@ -2227,17 +2585,19 @@ export default function Home() {
             <h1>{activeNav.label}</h1>
           </div>
           <div className="top-actions">
-            <select
-              className="clinic-switcher"
-              value={clinicId}
-              onChange={(event) => setForm((current) => ({ ...current, clinicId: event.target.value }))}
-            >
-              {(state?.clinics ?? []).map((clinic) => (
-                <option value={clinic.id} key={clinic.id}>
-                  {clinic.name}
-                </option>
-              ))}
-            </select>
+            {currentRole !== "patient" && (state?.clinics.length ?? 0) > 1 ? (
+              <select
+                className="clinic-switcher"
+                value={clinicId}
+                onChange={(event) => setForm((current) => ({ ...current, clinicId: event.target.value }))}
+              >
+                {(state?.clinics ?? []).map((clinic) => (
+                  <option value={clinic.id} key={clinic.id}>
+                    {clinic.name}
+                  </option>
+                ))}
+              </select>
+            ) : null}
             <span className="status-pill profile-pill">
               <UserRound size={16} />
               {session.profile?.email ?? "Usuario"}
@@ -2249,34 +2609,50 @@ export default function Home() {
           </div>
         </header>
 
-        <section className="grid metrics metrics-five" aria-label="Indicadores">
-          {metrics.map((metric) => (
-            <button
-              className="card metric actionable-card"
-              key={metric.label}
-              type="button"
-              onClick={() => navigateToWork(metric.focus)}
-              title={`Ir a ${metric.label}`}
-            >
-              <div className="metric-header">
-                <div className={`icon-tile ${metric.className}`}>
-                  <metric.icon size={20} />
-                </div>
-                <ShieldCheck size={18} color="var(--green)" />
-              </div>
-              <div>
-                <div className="metric-value">{metric.value}</div>
-                <div className="metric-label">{metric.label}</div>
-              </div>
-            </button>
-          ))}
-        </section>
+        {currentRole !== "patient" ? (
+          <>
+            <section className="grid metrics metrics-five" aria-label="Indicadores">
+              {metrics.map((metric) => (
+                <button
+                  className="card metric actionable-card"
+                  key={metric.label}
+                  type="button"
+                  onClick={() => navigateToWork(metric.focus)}
+                  title={`Ir a ${metric.label}`}
+                >
+                  <div className="metric-header">
+                    <div className={`icon-tile ${metric.className}`}>
+                      <metric.icon size={20} />
+                    </div>
+                    <ShieldCheck size={18} color="var(--green)" />
+                  </div>
+                  <div>
+                    <div className="metric-value">{metric.value}</div>
+                    <div className="metric-label">{metric.label}</div>
+                  </div>
+                </button>
+              ))}
+            </section>
+            <ExecutionPanel execution={execution} result={result} busy={busy} />
+          </>
+        ) : null}
 
-        <ExecutionPanel execution={execution} result={result} busy={busy} />
-
-        <section className={`workspace-grid ${activeModule === "dashboard" ? "" : "workspace-grid-full"}`}>
+        <section className={`workspace-grid ${activeModule === "dashboard" && currentRole !== "patient" ? "" : "workspace-grid-full"}`}>
           <div className="workspace-main">
-            {activeModule === "dashboard" ? (
+            {activeModule === "dashboard" && currentRole === "patient" ? (
+              <PatientDashboardModule state={state} portalData={portalData} onOpenPortal={() => setActiveModule("portal")} />
+            ) : null}
+            {activeModule === "portal" ? (
+              <PatientPortalModule
+                state={state}
+                portalData={portalData}
+                message={portalMessage}
+                onSaveProfile={savePortalProfile}
+                onAnswerInvitation={answerPortalInvitation}
+                onRequestAppointment={requestPortalAppointment}
+              />
+            ) : null}
+            {activeModule === "dashboard" && currentRole !== "patient" ? (
               <DashboardModule
                 automations={visibleAutomations}
                 events={clinicEvents}
@@ -2314,6 +2690,7 @@ export default function Home() {
                 onSavePatient={savePatient}
                 onPrepareReminders={preparePatientReminders}
                 onPrepareClinicalDocuments={preparePatientClinicalDocuments}
+                onInvitePortalPatient={invitePortalPatient}
               />
             ) : null}
             {activeModule === "medicos" ? (
@@ -2378,11 +2755,17 @@ export default function Home() {
               />
             ) : null}
             {activeModule === "configuracion" ? (
-              <SettingsModule state={state} profileRole={session.profile?.role ?? "clinic-user"} clinicId={clinicId} />
+              <SettingsModule
+                state={state}
+                profileRole={session.profile?.role ?? "clinic-user"}
+                clinicId={clinicId}
+                applications={clinicApplications}
+                onReviewApplication={reviewClinicApplication}
+              />
             ) : null}
           </div>
 
-          {activeModule === "dashboard" ? (
+          {activeModule === "dashboard" && currentRole !== "patient" ? (
             <aside className="workspace-side">
               {showManualAstra ? (
                 <CommandPanel
@@ -2397,6 +2780,222 @@ export default function Home() {
           ) : null}
         </section>
       </main>
+    </div>
+  );
+}
+
+function PatientDashboardModule({
+  state,
+  portalData,
+  onOpenPortal
+}: {
+  state: CentralState | null;
+  portalData: PatientPortalData | null;
+  onOpenPortal: () => void;
+}) {
+  const reports = (state?.patients ?? []).flatMap((patient) =>
+    patient.reports
+      .filter((report) => report.status === "aprobado" || report.status === "enviado")
+      .map((report) => ({ ...report, patientName: patient.name, clinicName: state?.clinics.find((clinic) => clinic.id === patient.clinicId)?.name ?? patient.clinicId }))
+  ).sort((left, right) => right.createdAt.localeCompare(left.createdAt));
+  const upcomingAppointments = (state?.appointments ?? [])
+    .filter((appointment) => appointment.status !== "cancelada")
+    .sort((left, right) => left.startsAt.localeCompare(right.startsAt))
+    .slice(0, 4);
+
+  return (
+    <div className="patient-dashboard">
+      <section className="patient-dashboard-heading">
+        <div>
+          <span className="eyebrow">Portal personal</span>
+          <h2>Hola, {portalData?.profile.fullName || "paciente"}</h2>
+          <p>Tu información, tus citas y tus documentos aprobados, reunidos en un solo lugar.</p>
+        </div>
+        <button className="btn primary" type="button" onClick={onOpenPortal}><HeartPulse size={18} />Abrir mi portal</button>
+      </section>
+      <div className="patient-dashboard-stats">
+        <div><strong>{portalData?.profile.clinicLinks.length ?? 0}</strong><span>Clínicas vinculadas</span></div>
+        <div><strong>{reports.length}</strong><span>Reportes disponibles</span></div>
+        <div><strong>{portalData?.invitations.length ?? 0}</strong><span>Invitaciones pendientes</span></div>
+      </div>
+      <div className="patient-dashboard-columns">
+        <Panel icon={CalendarDays} title="Mis próximas citas">
+          <div className="surface-list">
+            {upcomingAppointments.map((appointment) => (
+              <div className="surface-row" key={appointment.id}>
+                <div><strong>{appointment.serviceName}</strong><p>{appointment.startsAt.replace("T", " · ")} · {appointment.doctorName}</p></div>
+                <span className="status-chip">{appointment.status}</span>
+              </div>
+            ))}
+            {upcomingAppointments.length === 0 ? <div className="empty-state">No tienes citas registradas.</div> : null}
+          </div>
+        </Panel>
+        <Panel icon={FileText} title="Reportes médicos recientes">
+          <div className="surface-list">
+            {reports.slice(0, 4).map((report) => (
+              <div className="surface-row" key={`${report.patientName}-${report.id}`}>
+                <div><strong>{report.title}</strong><p>{report.clinicName} · {report.createdAt.slice(0, 10)}</p></div>
+                <span className="status-chip online">{report.status}</span>
+              </div>
+            ))}
+            {reports.length === 0 ? <div className="empty-state">Los documentos aparecerán cuando el médico los apruebe.</div> : null}
+          </div>
+        </Panel>
+      </div>
+    </div>
+  );
+}
+
+function PatientPortalModule({
+  state,
+  portalData,
+  message,
+  onSaveProfile,
+  onAnswerInvitation,
+  onRequestAppointment
+}: {
+  state: CentralState | null;
+  portalData: PatientPortalData | null;
+  message: string;
+  onSaveProfile: (profile: Pick<RegistrationForm, "fullName" | "birthDate" | "phone" | "whatsapp" | "address">) => Promise<void>;
+  onAnswerInvitation: (invitationId: string, decision: "accept" | "decline") => Promise<void>;
+  onRequestAppointment: (input: { clinicId: string; serviceId: string; doctorId: string; startsAt: string }) => Promise<AppointmentRecord>;
+}) {
+  const [profileDraft, setProfileDraft] = useState({ fullName: "", birthDate: "", phone: "", whatsapp: "", address: "" });
+  const [booking, setBooking] = useState({ clinicId: "", serviceId: "", doctorId: "", startsAt: "" });
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    if (!portalData?.profile) return;
+    setProfileDraft({
+      fullName: portalData.profile.fullName,
+      birthDate: portalData.profile.birthDate,
+      phone: portalData.profile.phone,
+      whatsapp: portalData.profile.whatsapp,
+      address: portalData.profile.address
+    });
+  }, [portalData?.profile]);
+
+  const links = portalData?.profile.clinicLinks ?? [];
+  const activeClinicIds = new Set(links.filter((link) => link.status === "active").map((link) => link.clinicId));
+  const clinics = (state?.clinics ?? []).filter((clinic) => activeClinicIds.has(clinic.id));
+  const selectedClinicId = booking.clinicId || clinics[0]?.id || "";
+  const services = (state?.serviceCatalog ?? []).filter((service) => service.clinicId === selectedClinicId);
+  const doctors = (state?.staff ?? []).filter((staff) => staff.clinicId === selectedClinicId && staff.role === "medico" && staff.status === "activo");
+  const appointments = (state?.appointments ?? []).sort((left, right) => right.startsAt.localeCompare(left.startsAt));
+  const reports = (state?.patients ?? []).flatMap((patient) => {
+    const clinicName = state?.clinics.find((clinic) => clinic.id === patient.clinicId)?.name ?? patient.clinicId;
+    return patient.reports
+      .filter((report) => report.status === "aprobado" || report.status === "enviado")
+      .map((report) => ({ ...report, patientName: patient.name, clinicName }));
+  }).sort((left, right) => right.createdAt.localeCompare(left.createdAt));
+
+  async function saveProfile(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setBusy(true);
+    setError("");
+    try { await onSaveProfile(profileDraft); }
+    catch (reason) { setError(reason instanceof Error ? reason.message : "No se pudo guardar el perfil."); }
+    finally { setBusy(false); }
+  }
+
+  async function answerInvitation(invitationId: string, decision: "accept" | "decline") {
+    setBusy(true);
+    setError("");
+    try { await onAnswerInvitation(invitationId, decision); }
+    catch (reason) { setError(reason instanceof Error ? reason.message : "No se pudo responder a la invitación."); }
+    finally { setBusy(false); }
+  }
+
+  async function bookAppointment(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setBusy(true);
+    setError("");
+    try {
+      await onRequestAppointment({ ...booking, clinicId: selectedClinicId, startsAt: `${booking.startsAt}:00` });
+      setBooking((current) => ({ ...current, startsAt: "" }));
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "No se pudo solicitar la cita.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="patient-portal-grid">
+      {message || error ? <div className={error ? "auth-error" : "auth-notice"}>{error || message}</div> : null}
+      <Panel icon={UserRound} title="Mi información personal">
+        <form className="portal-profile-form" onSubmit={saveProfile}>
+          <div className="field-grid">
+            <div className="field"><label htmlFor="portal-full-name">Nombre completo</label><input id="portal-full-name" value={profileDraft.fullName} onChange={(event) => setProfileDraft((current) => ({ ...current, fullName: event.target.value }))} required /></div>
+            <div className="field"><label htmlFor="portal-document">Documento</label><input id="portal-document" value={portalData?.profile.documentId ?? ""} readOnly /></div>
+            <div className="field"><label htmlFor="portal-birth-date">Fecha de nacimiento</label><input id="portal-birth-date" type="date" value={profileDraft.birthDate} onChange={(event) => setProfileDraft((current) => ({ ...current, birthDate: event.target.value }))} /></div>
+            <div className="field"><label htmlFor="portal-email">Correo verificado</label><input id="portal-email" value={portalData?.profile.email ?? ""} readOnly /></div>
+            <div className="field"><label htmlFor="portal-phone">Teléfono</label><input id="portal-phone" type="tel" value={profileDraft.phone} onChange={(event) => setProfileDraft((current) => ({ ...current, phone: event.target.value }))} /></div>
+            <div className="field"><label htmlFor="portal-whatsapp">WhatsApp</label><input id="portal-whatsapp" type="tel" value={profileDraft.whatsapp} onChange={(event) => setProfileDraft((current) => ({ ...current, whatsapp: event.target.value }))} /></div>
+            <div className="field field-wide"><label htmlFor="portal-address">Dirección</label><input id="portal-address" value={profileDraft.address} onChange={(event) => setProfileDraft((current) => ({ ...current, address: event.target.value }))} /></div>
+          </div>
+          <div className="button-row"><button className="btn primary" type="submit" disabled={busy}><Save size={18} />Guardar mis datos</button></div>
+        </form>
+      </Panel>
+
+      <Panel icon={Building2} title="Mis clínicas">
+        <div className="surface-list">
+          {clinics.map((clinic) => <div className="surface-row" key={clinic.id}><div><strong>{clinic.name}</strong><p>{clinic.region}</p></div><span className="status-chip online">vinculada</span></div>)}
+          {clinics.length === 0 ? <div className="empty-state">Aún no tienes clínicas vinculadas. Cuando una clínica te invite, aparecerá aquí.</div> : null}
+        </div>
+      </Panel>
+
+      {(portalData?.invitations.length ?? 0) > 0 ? (
+        <Panel icon={Mail} title="Invitaciones de clínicas">
+          <div className="surface-list">
+            {portalData?.invitations.map((invitation) => (
+              <div className="clinic-application-row" key={invitation.id}>
+                <div><strong>{invitation.clinicName}</strong><p>Perfil clínico: {invitation.patientName}</p></div>
+                <div className="button-row">
+                  <button className="btn primary" type="button" disabled={busy} onClick={() => void answerInvitation(invitation.id, "accept")}><CheckCircle2 size={17} />Aceptar</button>
+                  <button className="btn" type="button" disabled={busy} onClick={() => void answerInvitation(invitation.id, "decline")}><Trash2 size={17} />Rechazar</button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </Panel>
+      ) : null}
+
+      <Panel icon={CalendarPlus} title="Solicitar una cita">
+        {clinics.length === 0 ? <div className="empty-state">Acepta la invitación de una clínica para ver sus servicios y solicitar una cita.</div> : (
+          <form className="portal-booking-form" onSubmit={bookAppointment}>
+            <div className="field-grid">
+              <div className="field"><label htmlFor="booking-clinic">Clínica</label><select id="booking-clinic" value={selectedClinicId} onChange={(event) => setBooking({ clinicId: event.target.value, serviceId: "", doctorId: "", startsAt: "" })}>{clinics.map((clinic) => <option key={clinic.id} value={clinic.id}>{clinic.name}</option>)}</select></div>
+              <div className="field"><label htmlFor="booking-service">Servicio</label><select id="booking-service" value={booking.serviceId} onChange={(event) => setBooking((current) => ({ ...current, serviceId: event.target.value }))} required><option value="">Selecciona servicio</option>{services.map((service) => <option value={service.id} key={service.id}>{service.name} · {money(service.price, service.currency)}</option>)}</select></div>
+              <div className="field"><label htmlFor="booking-doctor">Médico</label><select id="booking-doctor" value={booking.doctorId} onChange={(event) => setBooking((current) => ({ ...current, doctorId: event.target.value }))} required><option value="">Selecciona médico</option>{doctors.map((doctor) => <option value={doctor.id} key={doctor.id}>{doctor.name} · {doctor.specialty}</option>)}</select></div>
+              <div className="field"><label htmlFor="booking-starts-at">Fecha y hora preferida</label><input id="booking-starts-at" type="datetime-local" value={booking.startsAt} onChange={(event) => setBooking((current) => ({ ...current, startsAt: event.target.value }))} required /></div>
+            </div>
+            <p className="muted-text">La clínica confirma la solicitud. Solo se aceptan horarios médicos verificados y espacios libres.</p>
+            <button className="btn primary" type="submit" disabled={busy || !services.length || !doctors.length}><CalendarPlus size={18} />Solicitar cita</button>
+          </form>
+        )}
+      </Panel>
+
+      <Panel icon={CalendarDays} title="Mis citas">
+        <div className="surface-list">
+          {appointments.map((appointment) => <div className="surface-row" key={appointment.id}><div><strong>{appointment.serviceName} · {state?.clinics.find((clinic) => clinic.id === appointment.clinicId)?.name}</strong><p>{appointment.startsAt.replace("T", " · ")} · {appointment.doctorName}</p></div><span className="status-chip">{appointment.status}</span></div>)}
+          {appointments.length === 0 ? <div className="empty-state">No hay citas disponibles para mostrar.</div> : null}
+        </div>
+      </Panel>
+
+      <Panel icon={FileText} title="Mis reportes médicos">
+        <div className="surface-list">
+          {reports.map((report) => (
+            <details className="portal-report-row" key={report.id}>
+              <summary><span><strong>{report.title}</strong><small>{report.clinicName} · {report.createdAt.slice(0, 10)} · {report.doctorName}</small></span><span className="status-chip online">{report.status}</span></summary>
+              <div className="portal-report-content"><p>{report.summary}</p>{report.prescription ? <p><strong>Receta:</strong> {report.prescription}</p> : null}{report.nextAppointment ? <p><strong>Próxima cita:</strong> {report.nextAppointment}</p> : null}</div>
+            </details>
+          ))}
+          {reports.length === 0 ? <div className="empty-state">Los reportes aparecerán después de la aprobación del médico.</div> : null}
+        </div>
+      </Panel>
     </div>
   );
 }
@@ -3133,7 +3732,8 @@ function PatientsModule({
   onNavigate,
   onSavePatient,
   onPrepareReminders,
-  onPrepareClinicalDocuments
+  onPrepareClinicalDocuments,
+  onInvitePortalPatient
 }: {
   patients: PatientRecord[];
   services: ServiceCatalogItem[];
@@ -3144,10 +3744,13 @@ function PatientsModule({
   onSavePatient: (patient: PatientRecord) => Promise<PatientRecord | undefined>;
   onPrepareReminders: (patient: PatientRecord) => void;
   onPrepareClinicalDocuments: (patient: PatientRecord) => void;
+  onInvitePortalPatient: (patientId: string) => Promise<string>;
 }) {
   const [mode, setMode] = useState<"existing" | "new">("existing");
   const [selectedPatientId, setSelectedPatientId] = useState(patients[0]?.id ?? "");
   const [patientSearch, setPatientSearch] = useState("");
+  const [inviteBusy, setInviteBusy] = useState(false);
+  const [inviteStatus, setInviteStatus] = useState("");
   const selectedPatient = patients.find((patient) => patient.id === selectedPatientId);
   const [draft, setDraft] = useState<PatientRecord>(() => (selectedPatient ? clonePatient(selectedPatient) : createEmptyPatient(clinicId)));
   const [reportDraft, setReportDraft] = useState({
@@ -3214,6 +3817,19 @@ function PatientsModule({
     if (saved) {
       setMode("existing");
       setSelectedPatientId(saved.id);
+    }
+  }
+
+  async function invitePatientToPortal() {
+    if (!draft.id) return;
+    setInviteBusy(true);
+    setInviteStatus("");
+    try {
+      setInviteStatus(await onInvitePortalPatient(draft.id));
+    } catch (error) {
+      setInviteStatus(error instanceof Error ? error.message : "No se pudo crear la invitacion.");
+    } finally {
+      setInviteBusy(false);
     }
   }
 
@@ -3376,6 +3992,12 @@ function PatientsModule({
               </div>
               <div className="button-row">
                 {draft.id ? (
+                  <button className="btn" type="button" disabled={!draft.email || inviteBusy} onClick={invitePatientToPortal} title="Invitar a su portal personal">
+                    <UserPlus size={17} />
+                    {inviteBusy ? "Enviando..." : "Invitar al portal"}
+                  </button>
+                ) : null}
+                {draft.id ? (
                   <>
                     <button
                       className="btn"
@@ -3405,6 +4027,7 @@ function PatientsModule({
                 </button>
               </div>
             </div>
+            {inviteStatus ? <div className="auth-notice">{inviteStatus}</div> : null}
 
             <div className="form-section">
               <h3>Datos del paciente</h3>
@@ -6387,14 +7010,56 @@ function AutomationsModule({
 function SettingsModule({
   state,
   profileRole,
-  clinicId
+  clinicId,
+  applications,
+  onReviewApplication
 }: {
   state: CentralState | null;
   profileRole: string;
   clinicId: string;
+  applications: ClinicApplication[];
+  onReviewApplication: (applicationId: string, decision: "approve" | "reject") => Promise<void>;
 }) {
+  const [reviewBusy, setReviewBusy] = useState(false);
+  const [reviewMessage, setReviewMessage] = useState("");
+
+  async function review(applicationId: string, decision: "approve" | "reject") {
+    setReviewBusy(true);
+    setReviewMessage("");
+    try {
+      await onReviewApplication(applicationId, decision);
+      setReviewMessage(decision === "approve" ? "Clínica aprobada y agregada al registro central." : "Solicitud rechazada.");
+    } catch (error) {
+      setReviewMessage(error instanceof Error ? error.message : "No se pudo revisar la solicitud.");
+    } finally {
+      setReviewBusy(false);
+    }
+  }
+
   return (
     <div className="grid">
+      {profileRole === "platform-admin" || profileRole === "super-admin" ? (
+        <Panel icon={Building2} title="Solicitudes de clínicas">
+          {reviewMessage ? <div className="auth-notice">{reviewMessage}</div> : null}
+          <div className="surface-list">
+            {applications.map((application) => (
+              <div className="clinic-application-row" key={application.id}>
+                <div>
+                  <strong>{application.clinicName}</strong>
+                  <p>{application.ownerName} · {application.email}</p>
+                  <small>{application.region} · {application.phone || "sin teléfono"}</small>
+                </div>
+                <div className="button-row">
+                  <button className="btn primary" type="button" disabled={reviewBusy} onClick={() => void review(application.id, "approve")}><CheckCircle2 size={17} />Aprobar</button>
+                  <button className="btn danger" type="button" disabled={reviewBusy} onClick={() => void review(application.id, "reject")}><Trash2 size={17} />Rechazar</button>
+                </div>
+              </div>
+            ))}
+            {applications.length === 0 ? <div className="empty-state">No hay solicitudes pendientes.</div> : null}
+          </div>
+        </Panel>
+      ) : null}
+
       <Panel icon={Building2} title="Clinicas">
         <div className="surface-list">
           {(state?.clinics ?? []).map((clinic) => (

@@ -17,14 +17,15 @@ Configura la variable de Astra en `Production` y en `Preview` si vas a probar pr
 - `OPENAI_API_KEY`: llave privada de OpenAI. Debe estar disponible solo en el servidor; no uses prefijos `NEXT_PUBLIC_`.
 - `OPENAI_MODEL`: opcional; por defecto `gpt-6.2-astra`.
 
-- `OPENCLINIC_CLINIC_IDS`: IDs de clinicas separados por comas; ejemplo `clinic-san-jose,clinic-escazu`.
-- `OPENCLINIC_CLINICS_JSON`: opcional, objeto JSON de nombres/regiones de clinicas.
+- `OPENCLINIC_CLINIC_IDS` y `OPENCLINIC_CLINICS_JSON`: opcionales para sedes iniciales/demo; las nuevas solicitudes de clínica y sedes aprobadas se guardan en Firestore.
 - `NEXT_PUBLIC_FIREBASE_*`: configuracion web de Firebase Auth.
 - `FIREBASE_*`: credenciales de Firebase Admin para verificar tokens.
 - `OPENCLINIC_STATE_STORE`: usa `firestore` en produccion para persistir el estado central.
 - `OPENCLINIC_STATE_COLLECTION` y `OPENCLINIC_STATE_DOCUMENT`: ubicacion del documento Firestore; por defecto `openclinic/central-state`.
 
 Guia de Firebase: [firebase-auth.md](firebase-auth.md).
+
+Para activar registro publico, habilita Email/Password y Google en Firebase Authentication y agrega el dominio publicado a Authorized domains. Las solicitudes de clínica requieren aprobación de `platform-admin`; los pacientes verifican su correo y solo reciben acceso a cada expediente después de aceptar una invitación.
 
 ## Comandos CLI
 

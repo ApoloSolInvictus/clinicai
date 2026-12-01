@@ -1608,9 +1608,53 @@ export async function persistState() {
   return state;
 }
 
-export function getStateForAccess(access: { allClinics: boolean; clinicIds: string[] }) {
+export function getStateForAccess(access: {
+  allClinics: boolean;
+  clinicIds: string[];
+  role?: string;
+  patientLinks?: { clinicId: string; patientId: string }[];
+}) {
   const state = getState();
+  if (access.role === "patient") {
+    const patientIdsByClinic = new Map<string, Set<string>>();
+    (access.patientLinks ?? []).forEach(({ clinicId, patientId }) => {
+      const patientIds = patientIdsByClinic.get(clinicId) ?? new Set<string>();
+      patientIds.add(patientId);
+      patientIdsByClinic.set(clinicId, patientIds);
+    });
+    const clinicIds = new Set(patientIdsByClinic.keys());
+    const patients = state.patients
+      .filter((patient) => patientIdsByClinic.get(patient.clinicId)?.has(patient.id))
+      .map((patient) => ({
+        ...patient,
+        pendingDocuments: [],
+        reports: patient.reports.filter((report) => report.status === "aprobado" || report.status === "enviado"),
+        instructions: patient.instructions.filter((instruction) => instruction.status === "aprobado" || instruction.status === "enviado"),
+        notes: "",
+        doctorApprovalRequired: false
+      }));
+
+    return {
+      clinics: state.clinics.filter((clinic) => clinicIds.has(clinic.id)),
+      tasks: [],
+      events: [],
+      roles: [],
+      staff: state.staff.filter((member) => clinicIds.has(member.clinicId)),
+      schedules: state.schedules.filter((schedule) => clinicIds.has(schedule.clinicId)),
+      serviceCatalog: state.serviceCatalog.filter((service) => clinicIds.has(service.clinicId)),
+      appointments: state.appointments.filter((appointment) => patientIdsByClinic.get(appointment.clinicId)?.has(appointment.patientId)),
+      patients,
+      cashRegisters: [],
+      cashTransactions: [],
+      cashExpenses: [],
+      pendingInvoices: [],
+      reports: [],
+      automations: []
+    };
+  }
+
   if (access.allClinics) return state;
+
   const allowed = new Set(access.clinicIds);
   const clinics = state.clinics.filter((clinic) => allowed.has(clinic.id));
   const existingClinicIds = new Set(clinics.map((clinic) => clinic.id));
@@ -1636,6 +1680,14 @@ export function getStateForAccess(access: { allClinics: boolean; clinicIds: stri
     reports: state.reports.filter((item) => allowed.has(item.clinicId)),
     automations: state.automations.filter((item) => allowed.has(item.clinicId))
   };
+}
+
+export function upsertClinic(input: Clinic) {
+  const state = getState();
+  const existing = state.clinics.findIndex((clinic) => clinic.id === input.id);
+  if (existing >= 0) state.clinics[existing] = input;
+  else state.clinics.unshift(input);
+  return input;
 }
 
 export function createTask(input: Omit<AutomationTask, "id" | "status" | "createdAt">) {

@@ -1,10 +1,10 @@
 import type { DecodedIdToken } from "firebase-admin/auth";
 import { getConfiguredClinicIds } from "./clinic-directory";
-import { getDemoUserRoleProfile } from "./demo-user-roles";
 
 export type AuthenticatedUser = {
   uid: string;
   email: string | null;
+  emailVerified: boolean;
   role: string;
   clinicIds: string[];
   allClinics: boolean;
@@ -54,7 +54,7 @@ async function getAdminApp() {
   return getApps()[0];
 }
 
-async function getAdminAuth() {
+export async function getAdminAuth() {
   const [{ getAuth }, app] = await Promise.all([import("firebase-admin/auth"), getAdminApp()]);
   return getAuth(app);
 }
@@ -89,9 +89,8 @@ function stringArrayFromClaim(value: unknown) {
 
 function userFromToken(decoded: DecodedIdToken): AuthenticatedUser {
   const claimedRole = typeof decoded.role === "string" ? decoded.role : "";
-  const demoRole = getDemoUserRoleProfile(decoded.email);
-  const role = demoRole?.role ?? (claimedRole || "clinic-user");
-  const allClinics = decoded.allClinics === true || role === "platform-admin" || role === "super-admin";
+  const role = claimedRole || "unregistered";
+  const allClinics = role === "platform-admin" || role === "super-admin";
   const claimClinicIds = [
     ...stringArrayFromClaim(decoded.clinicIds),
     ...stringArrayFromClaim(decoded.clinics),
@@ -99,13 +98,15 @@ function userFromToken(decoded: DecodedIdToken): AuthenticatedUser {
   ];
   const defaultClinicId = process.env.FIREBASE_DEFAULT_CLINIC_ID ?? "clinic-san-jose";
   const configuredClinicIds = getConfiguredClinicIds();
+  const clinicRoles = new Set(["clinic-admin", "clinic-user", "medico", "cajera", "contador", "recepcion"]);
   const clinicIds = allClinics
     ? configuredClinicIds
-    : Array.from(new Set(claimClinicIds.length > 0 ? claimClinicIds : [defaultClinicId]));
+    : Array.from(new Set(claimClinicIds.length > 0 ? claimClinicIds : clinicRoles.has(role) ? [defaultClinicId] : []));
 
   return {
     uid: decoded.uid,
     email: decoded.email ?? null,
+    emailVerified: decoded.email_verified === true,
     role,
     clinicIds,
     allClinics
@@ -119,6 +120,7 @@ export async function requireAuthenticatedUser(request: Request): Promise<AuthRe
       user: {
         uid: "local-dev",
         email: "local-dev@example.local",
+        emailVerified: true,
         role: "platform-admin",
         clinicIds: getConfiguredClinicIds(),
         allClinics: true
@@ -145,6 +147,7 @@ export async function requireAuthenticatedUser(request: Request): Promise<AuthRe
 }
 
 export function canAccessClinic(user: AuthenticatedUser, clinicId: string) {
+  if (["patient", "clinic-pending", "clinic-rejected", "unregistered"].includes(user.role)) return false;
   return user.allClinics || user.clinicIds.includes(clinicId);
 }
 
