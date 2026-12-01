@@ -1160,8 +1160,7 @@ export default function Home() {
     clinicId: "clinic-san-jose",
     intent: "agenda" as TaskIntent,
     priority: "normal",
-    prompt:
-      "Revisa la agenda de manana, detecta conflictos, prepara correos de confirmacion y devuelve un resumen para administracion."
+    prompt: ""
   });
 
   const selectedClinic = state?.clinics.find((clinic) => clinic.id === form.clinicId) ?? state?.clinics[0] ?? null;

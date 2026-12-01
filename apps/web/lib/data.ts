@@ -316,31 +316,12 @@ export type CentralState = {
 
 const now = new Date().toISOString();
 const configuredClinics = getPublicClinics();
-const defaultClinicId = configuredClinics[0]?.id ?? "clinic-san-jose";
 const prototypeUsdToCrc = 500;
 
 const initialState: CentralState = {
   clinics: configuredClinics,
-  tasks: [
-    {
-      id: "task-seed-1",
-      clinicId: defaultClinicId,
-      intent: "agenda",
-      priority: "normal",
-      prompt: "Revisar conflictos de agenda para manana y preparar confirmaciones.",
-      status: "queued",
-      createdAt: now
-    }
-  ],
-  events: [
-    {
-      id: "evt-seed-1",
-      clinicId: defaultClinicId,
-      type: "architecture.ready",
-      message: "OpenClinic listo con automatizaciones Astra en Vercel.",
-      at: now
-    }
-  ],
+  tasks: [],
+  events: [],
   roles: [
     {
       id: "platform-admin",
@@ -385,664 +366,17 @@ const initialState: CentralState = {
       description: "Gestiona citas, pacientes y mensajes de confirmacion."
     }
   ],
-  staff: [
-    {
-      id: "staff-1",
-      clinicId: defaultClinicId,
-      name: "Dra. Elena Vargas",
-      role: "medico",
-      email: "elena.vargas@example.local",
-      phone: "+506 8888-2101",
-      licenseNumber: "MED-CR-10245",
-      specialty: "Medicina general",
-      status: "activo",
-      verifiedHoursMonth: 128,
-      defaultHonorarium: 21000,
-      currency: "CRC",
-      paymentMethod: "Transferencia bancaria",
-      serviceIds: ["svc-consulta-general", "svc-seguimiento-respiratorio"],
-      signatureLabel: "Dra. Elena Vargas - MED-CR-10245",
-      reportApprovalEnabled: true,
-      notes: "Aprueba reportes medicos, seguimientos y recetarios de medicina general.",
-      updatedAt: now
-    },
-    {
-      id: "staff-2",
-      clinicId: defaultClinicId,
-      name: "Dr. Marco Solis",
-      role: "medico",
-      email: "marco.solis@example.local",
-      phone: "+506 8888-2202",
-      licenseNumber: "MED-CR-20412",
-      specialty: "Cardiologia",
-      status: "activo",
-      verifiedHoursMonth: 96,
-      defaultHonorarium: 27500,
-      currency: "CRC",
-      paymentMethod: "Transferencia bancaria",
-      serviceIds: ["svc-control-cardiologia", "svc-laboratorio-control"],
-      signatureLabel: "Dr. Marco Solis - MED-CR-20412",
-      reportApprovalEnabled: true,
-      notes: "Aprueba controles cardiologicos, laboratorios y recetas de seguimiento.",
-      updatedAt: now
-    },
-    {
-      id: "staff-3",
-      clinicId: defaultClinicId,
-      name: "Ana Rojas",
-      role: "cajera",
-      email: "ana.rojas@example.local",
-      phone: "+506 8888-2303",
-      licenseNumber: "",
-      specialty: "Caja",
-      status: "activo",
-      verifiedHoursMonth: 154,
-      defaultHonorarium: 0,
-      currency: "CRC",
-      paymentMethod: "Planilla",
-      serviceIds: [],
-      signatureLabel: "",
-      reportApprovalEnabled: false,
-      notes: "Gestion de caja y cierres financieros.",
-      updatedAt: now
-    },
-    {
-      id: "staff-4",
-      clinicId: defaultClinicId,
-      name: "Laura Mendez",
-      role: "recepcion",
-      email: "laura.mendez@example.local",
-      phone: "+506 8888-2404",
-      licenseNumber: "",
-      specialty: "Recepcion",
-      status: "activo",
-      verifiedHoursMonth: 160,
-      defaultHonorarium: 0,
-      currency: "CRC",
-      paymentMethod: "Planilla",
-      serviceIds: [],
-      signatureLabel: "",
-      reportApprovalEnabled: false,
-      notes: "Call Center, agenda y confirmaciones.",
-      updatedAt: now
-    }
-  ],
-  schedules: [
-    {
-      id: "sch-1",
-      clinicId: defaultClinicId,
-      doctorId: "staff-1",
-      doctorName: "Dra. Elena Vargas",
-      specialty: "Medicina general",
-      day: "Lunes",
-      startsAt: "08:00",
-      endsAt: "14:00",
-      verifiedHours: 6,
-      appointments: 12,
-      status: "verificado"
-    },
-    {
-      id: "sch-2",
-      clinicId: defaultClinicId,
-      doctorId: "staff-1",
-      doctorName: "Dra. Elena Vargas",
-      specialty: "Medicina general",
-      day: "Miercoles",
-      startsAt: "09:00",
-      endsAt: "15:00",
-      verifiedHours: 6,
-      appointments: 10,
-      status: "pendiente"
-    },
-    {
-      id: "sch-3",
-      clinicId: defaultClinicId,
-      doctorId: "staff-2",
-      doctorName: "Dr. Marco Solis",
-      specialty: "Cardiologia",
-      day: "Martes",
-      startsAt: "10:00",
-      endsAt: "16:00",
-      verifiedHours: 6,
-      appointments: 8,
-      status: "verificado"
-    },
-    {
-      id: "sch-4",
-      clinicId: defaultClinicId,
-      doctorId: "staff-2",
-      doctorName: "Dr. Marco Solis",
-      specialty: "Cardiologia",
-      day: "Viernes",
-      startsAt: "13:00",
-      endsAt: "18:00",
-      verifiedHours: 5,
-      appointments: 6,
-      status: "conflicto"
-    }
-  ],
-  serviceCatalog: [
-    {
-      id: "svc-consulta-general",
-      clinicId: defaultClinicId,
-      name: "Consulta general",
-      specialty: "Medicina general",
-      durationMinutes: 30,
-      price: 37500,
-      ivaRate: 0,
-      currency: "CRC",
-      doctorHonorarium: 22500,
-      preparationInstructions: "Llegar 15 minutos antes con documento de identidad y lista de medicamentos activos.",
-      requiresReportApproval: true
-    },
-    {
-      id: "svc-control-cardiologia",
-      clinicId: defaultClinicId,
-      name: "Control cardiologia",
-      specialty: "Cardiologia",
-      durationMinutes: 45,
-      price: 55000,
-      ivaRate: 0,
-      currency: "CRC",
-      doctorHonorarium: 32500,
-      preparationInstructions: "Traer examenes previos y evitar cafeina 4 horas antes si se solicitara electrocardiograma.",
-      requiresReportApproval: true
-    },
-    {
-      id: "svc-laboratorio-control",
-      clinicId: defaultClinicId,
-      name: "Laboratorio y control",
-      specialty: "Laboratorio",
-      durationMinutes: 45,
-      price: 47500,
-      ivaRate: 0,
-      currency: "CRC",
-      doctorHonorarium: 25000,
-      preparationInstructions: "Ayuno de 8 horas cuando aplique. Confirmar medicamentos activos antes de enviar instrucciones.",
-      requiresReportApproval: true
-    },
-    {
-      id: "svc-seguimiento-respiratorio",
-      clinicId: defaultClinicId,
-      name: "Seguimiento respiratorio",
-      specialty: "Medicina general",
-      durationMinutes: 45,
-      price: 45000,
-      ivaRate: 0,
-      currency: "CRC",
-      doctorHonorarium: 27500,
-      preparationInstructions: "Traer inhaladores actuales y anotar sintomas de los ultimos 7 dias.",
-      requiresReportApproval: true
-    }
-  ],
-  appointments: [
-    {
-      id: "appt-100",
-      clinicId: defaultClinicId,
-      patientId: "pat-100",
-      patientName: "Maria Fernanda Rojas",
-      doctorId: "staff-1",
-      doctorName: "Dra. Elena Vargas",
-      serviceId: "svc-consulta-general",
-      serviceName: "Consulta general",
-      startsAt: "2026-06-10T09:30",
-      endsAt: "2026-06-10T10:00",
-      serviceSubtotal: 37500,
-      ivaRate: 0,
-      ivaAmount: 0,
-      price: 37500,
-      currency: "CRC",
-      doctorHonorarium: 22500,
-      status: "confirmada",
-      paymentStatus: "pendiente",
-      reminderChannels: ["email", "whatsapp"],
-      reminderStatus: "programado",
-      reportDeliveryStatus: "aprobacion-medica",
-      createdBy: "Call Center",
-      notes: "Confirmar asistencia y preparar reporte medico posterior.",
-      updatedAt: now
-    },
-    {
-      id: "appt-101",
-      clinicId: defaultClinicId,
-      patientId: "pat-101",
-      patientName: "Jorge Alberto Mendez",
-      doctorId: "staff-2",
-      doctorName: "Dr. Marco Solis",
-      serviceId: "svc-laboratorio-control",
-      serviceName: "Laboratorio y control",
-      startsAt: "2026-06-11T11:00",
-      endsAt: "2026-06-11T11:45",
-      serviceSubtotal: 47500,
-      ivaRate: 0,
-      ivaAmount: 0,
-      price: 47500,
-      currency: "CRC",
-      doctorHonorarium: 25000,
-      status: "confirmada",
-      paymentStatus: "pendiente",
-      reminderChannels: ["email", "whatsapp"],
-      reminderStatus: "pendiente",
-      reportDeliveryStatus: "aprobacion-medica",
-      createdBy: "Call Center",
-      notes: "Enviar preparacion de laboratorio tras aprobacion medica.",
-      updatedAt: now
-    },
-    {
-      id: "appt-102",
-      clinicId: defaultClinicId,
-      patientId: "pat-102",
-      patientName: "Sofia Camila Alvarez",
-      doctorId: "staff-1",
-      doctorName: "Dra. Elena Vargas",
-      serviceId: "svc-seguimiento-respiratorio",
-      serviceName: "Seguimiento respiratorio",
-      startsAt: "2026-06-14T15:00",
-      endsAt: "2026-06-14T15:45",
-      serviceSubtotal: 45000,
-      ivaRate: 0,
-      ivaAmount: 0,
-      price: 45000,
-      currency: "CRC",
-      doctorHonorarium: 27500,
-      status: "solicitada",
-      paymentStatus: "pendiente",
-      reminderChannels: ["email"],
-      reminderStatus: "pendiente",
-      reportDeliveryStatus: "pendiente",
-      createdBy: "Call Center",
-      notes: "Validar sintomas recientes antes de finalizar reporte.",
-      updatedAt: now
-    }
-  ],
-  patients: [
-    {
-      id: "pat-100",
-      clinicId: defaultClinicId,
-      name: "Maria Fernanda Rojas",
-      documentId: "CR-0001",
-      birthDate: "1986-03-14",
-      sex: "femenino",
-      phone: "+506 2222-0101",
-      whatsapp: "+506 8888-0101",
-      email: "maria.rojas@example.local",
-      address: "San Jose, Costa Rica",
-      emergencyContact: "Carlos Rojas, +506 8888-1101",
-      insuranceProvider: "Privado",
-      allergies: "Penicilina",
-      chronicConditions: "Hipertension controlada",
-      lastVisit: "2026-06-05",
-      nextAppointment: "2026-06-10 09:30",
-      nextService: "Consulta general",
-      assignedDoctor: "Dra. Elena Vargas",
-      risk: "bajo",
-      communication: { email: true, whatsapp: true },
-      pendingDocuments: ["reporte-medico"],
-      reports: [
-        {
-          id: "patrep-100-1",
-          title: "Reporte medico de control",
-          type: "reporte-medico",
-          status: "pendiente-aprobacion",
-          doctorName: "Dra. Elena Vargas",
-          createdAt: "2026-06-05T16:20:00.000Z",
-          summary: "Control general estable. Presion arterial controlada y sin signos de alarma al momento de la consulta.",
-          prescription: "Mantener tratamiento actual. Revisar dosis solo con aprobacion medica.",
-          nextAppointment: "2026-06-10 09:30",
-          medicalImages: ["historial-control-general.pdf", "signos-vitales-2026-06-05.png"],
-          signedByDoctor: "",
-          deliveryChannels: ["email", "whatsapp"]
-        }
-      ],
-      instructions: [
-        {
-          id: "patins-100-1",
-          service: "Consulta general",
-          category: "recordatorio",
-          status: "pendiente",
-          text: "Enviar recordatorio de cita y confirmar asistencia 24 horas antes.",
-          channels: ["email", "whatsapp"],
-          scheduledFor: "2026-06-09 09:30"
-        }
-      ],
-      doctorApprovalRequired: true,
-      notes: "Paciente solicita recibir copia digital de documentos aprobados.",
-      updatedAt: now
-    },
-    {
-      id: "pat-101",
-      clinicId: defaultClinicId,
-      name: "Jorge Alberto Mendez",
-      documentId: "CR-0002",
-      birthDate: "1978-11-02",
-      sex: "masculino",
-      phone: "+506 2222-0202",
-      whatsapp: "+506 8888-0202",
-      email: "jorge.mendez@example.local",
-      address: "Heredia, Costa Rica",
-      emergencyContact: "Laura Mendez, +506 8888-1202",
-      insuranceProvider: "INS",
-      allergies: "Sin alergias registradas",
-      chronicConditions: "Diabetes tipo 2",
-      lastVisit: "2026-06-03",
-      nextAppointment: "2026-06-11 11:00",
-      nextService: "Laboratorio y control",
-      assignedDoctor: "Dr. Marco Solis",
-      risk: "medio",
-      communication: { email: true, whatsapp: true },
-      pendingDocuments: ["recetario", "orden-laboratorio"],
-      reports: [
-        {
-          id: "patrep-101-1",
-          title: "Recetario de control metabolico",
-          type: "recetario",
-          status: "pendiente-aprobacion",
-          doctorName: "Dr. Marco Solis",
-          createdAt: "2026-06-03T18:10:00.000Z",
-          summary: "Control metabolico pendiente de correlacion con laboratorios. Se recomienda seguimiento de glucosa.",
-          prescription: "Borrador de receta sujeto a revision del medico tratante antes de entrega.",
-          nextAppointment: "2026-06-11 11:00",
-          medicalImages: ["control-metabolico-previo.pdf"],
-          signedByDoctor: "",
-          deliveryChannels: ["email"]
-        },
-        {
-          id: "patrep-101-2",
-          title: "Orden de laboratorio",
-          type: "laboratorio",
-          status: "borrador",
-          doctorName: "Dr. Marco Solis",
-          createdAt: "2026-06-03T18:16:00.000Z",
-          summary: "Orden de laboratorio para control de glucosa, perfil lipidico y parametros cardiometabolicos.",
-          prescription: "No aplica receta. Orden requiere validacion medica antes de enviar.",
-          nextAppointment: "2026-06-11 11:00",
-          medicalImages: ["orden-laboratorio-borrador.pdf"],
-          signedByDoctor: "",
-          deliveryChannels: ["email", "whatsapp"]
-        }
-      ],
-      instructions: [
-        {
-          id: "patins-101-1",
-          service: "Laboratorio",
-          category: "preparacion",
-          status: "aprobacion-medica",
-          text: "Ayuno de 8 horas antes de la toma de muestra. Confirmar con medico antes de enviar.",
-          channels: ["whatsapp"],
-          scheduledFor: "2026-06-10 08:00"
-        }
-      ],
-      doctorApprovalRequired: true,
-      notes: "Requiere control de medicamentos activos antes de emitir receta.",
-      updatedAt: now
-    },
-    {
-      id: "pat-102",
-      clinicId: defaultClinicId,
-      name: "Sofia Camila Alvarez",
-      documentId: "CR-0003",
-      birthDate: "1994-07-25",
-      sex: "femenino",
-      phone: "+506 2222-0303",
-      whatsapp: "+506 8888-0303",
-      email: "sofia.alvarez@example.local",
-      address: "Cartago, Costa Rica",
-      emergencyContact: "Daniel Alvarez, +506 8888-1303",
-      insuranceProvider: "Privado",
-      allergies: "Mariscos",
-      chronicConditions: "Asma",
-      lastVisit: "2026-05-29",
-      nextAppointment: "2026-06-14 15:00",
-      nextService: "Seguimiento respiratorio",
-      assignedDoctor: "Dra. Elena Vargas",
-      risk: "alto",
-      communication: { email: true, whatsapp: false },
-      pendingDocuments: ["seguimiento", "referencia"],
-      reports: [
-        {
-          id: "patrep-102-1",
-          title: "Seguimiento respiratorio",
-          type: "seguimiento",
-          status: "pendiente-aprobacion",
-          doctorName: "Dra. Elena Vargas",
-          createdAt: "2026-05-29T20:00:00.000Z",
-          summary: "Seguimiento respiratorio por asma. Se deben validar sintomas recientes y uso de inhalador.",
-          prescription: "Indicaciones de inhalador pendientes de firma medica.",
-          nextAppointment: "2026-06-14 15:00",
-          medicalImages: ["seguimiento-respiratorio.pdf", "espirometria-previa.png"],
-          signedByDoctor: "",
-          deliveryChannels: ["email"]
-        }
-      ],
-      instructions: [
-        {
-          id: "patins-102-1",
-          service: "Seguimiento respiratorio",
-          category: "medicamento",
-          status: "aprobacion-medica",
-          text: "Preparar indicaciones de inhalador y signos de alarma para aprobacion medica.",
-          channels: ["email"],
-          scheduledFor: "2026-06-14 16:30"
-        }
-      ],
-      doctorApprovalRequired: true,
-      notes: "Validar signos de alarma antes de cerrar reporte.",
-      updatedAt: now
-    }
-  ],
-  cashRegisters: [
-    {
-      id: "cash-day",
-      clinicId: defaultClinicId,
-      period: "diario",
-      revenue: 85000,
-      expenses: 22000,
-      pendingInvoices: 2,
-      currency: "CRC",
-      status: "requiere-revision",
-      preparedBy: "Ana Rojas",
-      updatedAt: now
-    },
-    {
-      id: "cash-week",
-      clinicId: defaultClinicId,
-      period: "semanal",
-      revenue: 327500,
-      expenses: 92000,
-      pendingInvoices: 4,
-      currency: "CRC",
-      status: "listo-contador",
-      preparedBy: "Ana Rojas",
-      updatedAt: now
-    },
-    {
-      id: "cash-month",
-      clinicId: defaultClinicId,
-      period: "mensual",
-      revenue: 1450000,
-      expenses: 485000,
-      pendingInvoices: 7,
-      currency: "CRC",
-      status: "abierto",
-      preparedBy: "Contabilidad",
-      updatedAt: now
-    }
-  ],
-  cashTransactions: [
-    {
-      id: "pay-100",
-      clinicId: defaultClinicId,
-      appointmentId: "appt-100",
-      patientId: "pat-100",
-      patientName: "Maria Fernanda Rojas",
-      serviceName: "Consulta general",
-      method: "sinpe",
-      amount: 37500,
-      currency: "CRC",
-      status: "completado",
-      reference: "SINPE-1001",
-      receivedBy: "Ana Rojas",
-      paidAt: "2026-06-10T09:15",
-      notes: "Pago completado antes de consulta."
-    },
-    {
-      id: "pay-101",
-      clinicId: defaultClinicId,
-      appointmentId: "appt-101",
-      patientId: "pat-101",
-      patientName: "Jorge Alberto Mendez",
-      serviceName: "Laboratorio y control",
-      method: "tarjeta",
-      amount: 47500,
-      currency: "CRC",
-      status: "completado",
-      reference: "TARJ-2104",
-      receivedBy: "Ana Rojas",
-      paidAt: "2026-06-11T10:40",
-      notes: "Voucher tarjeta registrado."
-    }
-  ],
-  cashExpenses: [
-    {
-      id: "exp-100",
-      clinicId: defaultClinicId,
-      category: "insumos",
-      description: "Insumos medicos de consulta",
-      amount: 18000,
-      currency: "CRC",
-      method: "efectivo",
-      status: "pagado",
-      vendor: "Proveedor local",
-      paidAt: "2026-06-10T13:00",
-      notes: "Compra diaria para sala de procedimientos."
-    },
-    {
-      id: "exp-101",
-      clinicId: defaultClinicId,
-      category: "servicios",
-      description: "Servicio de mensajeria clinica",
-      amount: 4000,
-      currency: "CRC",
-      method: "sinpe",
-      status: "registrado",
-      vendor: "Mensajeria CR",
-      paidAt: "2026-06-10T15:30",
-      notes: "Entrega de documentos fisicos."
-    }
-  ],
-  pendingInvoices: [
-    {
-      id: "inv-100",
-      clinicId: defaultClinicId,
-      appointmentId: "appt-102",
-      patientId: "pat-102",
-      patientName: "Sofia Camila Alvarez",
-      concept: "Seguimiento respiratorio",
-      amount: 45000,
-      currency: "CRC",
-      dueDate: "2026-06-14",
-      status: "pendiente",
-      notes: "Pendiente de pago el dia de la cita."
-    },
-    {
-      id: "inv-101",
-      clinicId: defaultClinicId,
-      patientName: "Empresa convenio",
-      concept: "Factura mensual por servicios medicos",
-      amount: 90000,
-      currency: "CRC",
-      dueDate: "2026-06-30",
-      status: "pendiente",
-      notes: "Convenio empresarial pendiente de cobro."
-    }
-  ],
-  reports: [
-    {
-      id: "rep-1",
-      clinicId: defaultClinicId,
-      title: "Cierre financiero para contador",
-      ownerRole: "contador",
-      status: "requiere-aprobacion",
-      updatedAt: now,
-      metrics: [
-        { label: "Ingresos", value: "₡1,450,000" },
-        { label: "Gastos", value: "₡485,000" },
-        { label: "Pendientes", value: "7" }
-      ]
-    },
-    {
-      id: "rep-2",
-      clinicId: defaultClinicId,
-      title: "Horas medicas verificadas",
-      ownerRole: "clinic-admin",
-      status: "pendiente",
-      updatedAt: now,
-      metrics: [
-        { label: "Doctores", value: "2" },
-        { label: "Horas", value: "224" },
-        { label: "Conflictos", value: "1" }
-      ]
-    },
-    {
-      id: "rep-3",
-      clinicId: defaultClinicId,
-      title: "Documentos clinicos por aprobar",
-      ownerRole: "medico",
-      status: "pendiente",
-      updatedAt: now,
-      metrics: [
-        { label: "Reportes", value: "3" },
-        { label: "Recetas", value: "2" },
-        { label: "Riesgo alto", value: "1" }
-      ]
-    }
-  ],
-  automations: [
-    {
-      id: "auto-caja-diaria",
-      clinicId: defaultClinicId,
-      name: "Cierre de caja diario",
-      intent: "contabilidad",
-      role: "cajera",
-      priority: "alta",
-      prompt:
-        "Prepara el cierre de caja diario con ingresos, gastos, facturas pendientes, diferencias y resumen listo para contador. No cierres nada sin aprobacion humana.",
-      expectedOutput: "JSON con estado, resumen, alertas, aprobacion_requerida y acciones."
-    },
-    {
-      id: "auto-agenda-medica",
-      clinicId: defaultClinicId,
-      name: "Auditoria de agenda medica",
-      intent: "agenda",
-      role: "recepcion",
-      priority: "alta",
-      prompt:
-        "Revisa horarios medicos, citas del dia, conflictos, confirmaciones pendientes y horas verificadas por medico.",
-      expectedOutput: "Resumen ejecutivo para administracion y lista de conflictos."
-    },
-    {
-      id: "auto-receta-reporte",
-      clinicId: defaultClinicId,
-      name: "Reporte medico y recetario",
-      intent: "historial",
-      role: "medico",
-      priority: "critica",
-      prompt:
-        "Prepara borrador de reporte medico y recetario para pacientes con documentos pendientes. Marca todo como requiere aprobacion del medico antes de envio.",
-      expectedOutput: "Borradores con datos minimos, aprobacion_requerida y canales sugeridos."
-    },
-    {
-      id: "auto-operaciones-semanal",
-      clinicId: defaultClinicId,
-      name: "Revision semanal de operaciones",
-      intent: "operaciones",
-      role: "contador",
-      priority: "normal",
-      prompt:
-        "Prepara un resumen semanal de operaciones, cierres de caja, facturas pendientes y alertas para administracion.",
-      expectedOutput: "Resumen semanal con pendientes y acciones recomendadas."
-    }
-  ]
+  staff: [],
+  schedules: [],
+  serviceCatalog: [],
+  appointments: [],
+  patients: [],
+  cashRegisters: [],
+  cashTransactions: [],
+  cashExpenses: [],
+  pendingInvoices: [],
+  reports: [],
+  automations: []
 };
 
 declare global {
@@ -1089,7 +423,46 @@ type StoredCentralState = {
   state?: RecoverableCentralState;
 };
 
-const persistentStateVersion = 1;
+const persistentStateVersion = 2;
+
+const exampleRecordIds = {
+  tasks: ["task-seed-1"],
+  events: ["evt-seed-1"],
+  staff: ["staff-1", "staff-2", "staff-3", "staff-4"],
+  schedules: ["sch-1", "sch-2", "sch-3", "sch-4"],
+  serviceCatalog: [
+    "svc-consulta-general",
+    "svc-control-cardiologia",
+    "svc-laboratorio-control",
+    "svc-seguimiento-respiratorio"
+  ],
+  appointments: ["appt-100", "appt-101", "appt-102"],
+  patients: ["pat-100", "pat-101", "pat-102"],
+  cashRegisters: ["cash-day", "cash-week", "cash-month"],
+  cashTransactions: ["pay-100", "pay-101"],
+  cashExpenses: ["exp-100", "exp-101"],
+  pendingInvoices: ["inv-100", "inv-101"],
+  reports: ["rep-1", "rep-2", "rep-3"],
+  automations: ["auto-caja-diaria", "auto-agenda-medica", "auto-receta-reporte", "auto-operaciones-semanal"]
+} satisfies Partial<Record<keyof CentralState, readonly string[]>>;
+
+function removeExampleRecords(state: RecoverableCentralState) {
+  let changed = false;
+  const mutableState = state as unknown as Record<string, unknown>;
+
+  Object.entries(exampleRecordIds).forEach(([key, ids]) => {
+    const records = mutableState[key];
+    if (!Array.isArray(records)) return;
+
+    const filtered = records.filter((record) => !ids.includes(String(record?.id)));
+    if (filtered.length !== records.length) {
+      mutableState[key] = filtered;
+      changed = true;
+    }
+  });
+
+  return changed;
+}
 
 function envIsDisabled(value: string | undefined) {
   return value === "memory" || value === "disabled" || value === "false" || value === "0";
@@ -1475,6 +848,7 @@ function ensureStateShape(state: RecoverableCentralState): CentralState {
   state.pendingInvoices ??= structuredClone(initialState.pendingInvoices);
   state.reports ??= structuredClone(initialState.reports);
   state.automations ??= structuredClone(initialState.automations);
+  removeExampleRecords(state);
   state.clinics = state.clinics.map((clinic) => ({ id: clinic.id, name: clinic.name, region: clinic.region }));
   // Remove legacy node records when loading state previously stored in Firestore.
   state.tasks = state.tasks
@@ -1563,7 +937,31 @@ export async function hydrateState() {
           : undefined;
 
       if (snapshot.exists && storedState) {
-        globalThis.luxAeternaState = ensureStateShape(structuredClone(storedState) as RecoverableCentralState);
+        const migrationCheck = structuredClone(storedState) as RecoverableCentralState;
+        const needsMigration = removeExampleRecords(migrationCheck) || data?.version !== persistentStateVersion;
+
+        if (needsMigration) {
+          globalThis.luxAeternaState = await ref.firestore.runTransaction(async (transaction) => {
+            const latestSnapshot = await transaction.get(ref);
+            const latestData = latestSnapshot.data() as StoredCentralState | undefined;
+            const latestState = isRecord(latestData?.state)
+              ? (latestData.state as RecoverableCentralState)
+              : isRecord(latestData)
+                ? (latestData as RecoverableCentralState)
+                : structuredClone(initialState);
+
+            removeExampleRecords(latestState);
+            const cleanState = ensureStateShape(latestState);
+            transaction.set(ref, {
+              version: persistentStateVersion,
+              updatedAt: new Date().toISOString(),
+              state: trimStateForPersistence(cleanState)
+            });
+            return cleanState;
+          });
+        } else {
+          globalThis.luxAeternaState = ensureStateShape(structuredClone(storedState) as RecoverableCentralState);
+        }
         globalThis.luxAeternaStateHydrated = true;
         return getState();
       }
