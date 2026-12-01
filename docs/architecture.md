@@ -2,7 +2,7 @@
 
 ## Modelo actual
 
-La Web App Next.js valida Firebase Auth, aplica el acceso por clinica y ejecuta las tareas de Astra desde una funcion server-side en Vercel. El nodo Docker es opcional y solo se usa para conectores/sincronizacion local; no se necesita OpenClaw para las automatizaciones web.
+La Web App Next.js valida Firebase Auth, aplica el acceso por clinica y ejecuta las tareas de Astra desde una funcion server-side en Vercel. Firestore mantiene el estado compartido. La aplicacion no depende de servicios por clinica instalados localmente.
 
 ## Flujo de tarea
 
@@ -29,7 +29,3 @@ sequenceDiagram
 - El contexto estructurado omite contactos, notas, recetas, texto de reportes y referencias de pago; los identificadores directos conocidos se redactan antes de llamar al modelo.
 - Las instrucciones libres se envian a OpenAI para realizar la tarea. La clinica debe revisar privacidad, retencion, contratos y autorizacion antes de usar datos reales de pacientes.
 - Astra no aprueba ni firma documentos, envia mensajes o realiza pagos. Esas acciones requieren flujos humanos independientes.
-
-## Integracion local heredada
-
-`services/local-node` y `ops/openclaw-runner` permanecen en el repositorio para pruebas/conectores heredados. No forman parte de las ejecuciones Astra de la Web App.

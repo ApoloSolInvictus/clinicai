@@ -3,8 +3,7 @@ export type AstraTaskIntent =
   | "correos"
   | "contabilidad"
   | "historial"
-  | "gestion-local"
-  | "sync";
+  | "operaciones";
 
 export type AstraTaskInput = {
   clinicId: string;

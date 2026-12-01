@@ -1,5 +1,5 @@
 import type { DecodedIdToken } from "firebase-admin/auth";
-import { getConfiguredClinicIds } from "./clinic-config";
+import { getConfiguredClinicIds } from "./clinic-directory";
 import { getDemoUserRoleProfile } from "./demo-user-roles";
 
 export type AuthenticatedUser = {

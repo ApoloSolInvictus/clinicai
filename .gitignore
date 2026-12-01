@@ -14,4 +14,3 @@ pnpm-debug.log*
 *.dev.err.log
 cloudflared*.log
 *.tsbuildinfo
-local-data/

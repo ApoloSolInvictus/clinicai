@@ -1,6 +1,6 @@
 # Firebase Auth por clinica
 
-La Web App usa Firebase Auth para iniciar sesion y Firebase Admin para verificar cada request del backend. El cliente obtiene un ID token y las APIs de Next.js lo validan antes de consultar una clinica o enviar tareas al Docker local.
+La Web App usa Firebase Auth para iniciar sesion y Firebase Admin para verificar cada request del backend. El cliente obtiene un ID token y las APIs de Next.js lo validan antes de consultar o modificar datos de la clinica.
 
 ## 1. Crear Firebase
 
@@ -44,51 +44,16 @@ OPENCLINIC_STATE_DOCUMENT=central-state
 
 La app guarda el estado central en Firestore usando Firebase Admin. Si las credenciales `FIREBASE_*` no existen, desarrollo local cae a memoria; en produccion, configura Firestore para que los registros nuevos no se pierdan entre reinicios o redeploys.
 
-## 3. Configurar nodos por clinica
+## 3. Registro de clinicas
 
-Para altas rapidas, configura una plantilla general. La API reemplaza `{clinicId}` con el id exacto y `{clinicSlug}` / `{clinic}` con el slug seguro para dominio:
-
-```bash
-CLINIC_NODE_IDS=clinic-san-jose,clinic-escazu
-CLINIC_NODE_URL_TEMPLATE=http://{clinicSlug}.node:8787
-CLINIC_NODE_BASE_DOMAIN=node.7openclinic.com
-LOCAL_NODE_TOKEN=token-compartido-o-demo
-```
-
-En Vercel o produccion, la plantilla debe ser una URL publica HTTPS con tunel/proxy por clinica, por ejemplo:
-
-```bash
-CLINIC_NODE_BASE_DOMAIN=node.7openclinic.com
-```
-
-Si hay un `CLINIC_NODE_CONFIG_JSON` viejo y necesitas forzar una URL publica desde Vercel, usa `CLINIC_NODE_PUBLIC_URL_TEMPLATE`; esta variable tiene prioridad sobre el JSON:
-
-```bash
-CLINIC_NODE_PUBLIC_URL_TEMPLATE=https://{clinicSlug}.node.7openclinic.com
-```
-
-Para overrides por clinica, usa `CLINIC_NODE_CONFIG_JSON`:
+Configura `OPENCLINIC_CLINIC_IDS` con IDs separados por comas. Para personalizar los nombres y regiones, usa `OPENCLINIC_CLINICS_JSON`:
 
 ```json
 {
-  "clinic-san-jose": {
-    "name": "Clinica San Jose",
-    "region": "Costa Rica",
-    "nodeUrl": "http://clinic-san-jose.node:8787",
-    "token": "token-de-esa-clinica"
-  },
-  "clinic-escazu": {
-    "name": "Clinica Escazu",
-    "region": "Costa Rica",
-    "nodeUrl": "http://clinic-escazu.node:8787",
-    "token": "token-de-esa-clinica"
-  }
+  "clinic-san-jose": { "name": "Clinica San Jose", "region": "Costa Rica" },
+  "clinic-escazu": { "name": "Clinica Escazu", "region": "Costa Rica" }
 }
 ```
-
-Cada `nodeUrl` apunta al Docker local de esa clinica. En desarrollo local con alias `.node`, usa el puerto del nodo como `http://clinic-san-jose.node:8787`. En produccion, usa HTTPS solo si el dominio ya termina TLS y reenvia al nodo por Cloudflare Tunnel, VPN, mTLS o reverse proxy seguro. Si el valor viene sin protocolo, la API central infiere `https://` para dominios como `clinic-san-jose.node` y `http://` para `localhost`, IPs o hosts con puerto como `clinic-san-jose.node:8787`.
-
-Guia del dominio `*.node.7openclinic.com` y Cloudflare: [cloudflare-node-domain.md](cloudflare-node-domain.md).
 
 ## 4. Claims de usuario
 

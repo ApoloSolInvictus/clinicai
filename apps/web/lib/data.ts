@@ -1,4 +1,4 @@
-import { getPublicClinic, getPublicClinics } from "./clinic-config";
+import { getPublicClinic, getPublicClinics } from "./clinic-directory";
 import { getAdminFirestore, isFirebaseAdminConfigured } from "./firebase-admin";
 
 export type TaskIntent =
@@ -6,16 +6,12 @@ export type TaskIntent =
   | "correos"
   | "contabilidad"
   | "historial"
-  | "gestion-local"
-  | "sync";
+  | "operaciones";
 
 export type Clinic = {
   id: string;
   name: string;
   region: string;
-  nodeUrl: string;
-  status: "online" | "degraded" | "offline";
-  lastSync: string;
 };
 
 export type AutomationTask = {
@@ -24,7 +20,7 @@ export type AutomationTask = {
   intent: TaskIntent;
   priority: "normal" | "alta" | "critica";
   prompt: string;
-  status: "queued" | "sent-local" | "completed" | "failed";
+  status: "queued" | "completed" | "failed";
   createdAt: string;
   result?: unknown;
 };
@@ -341,7 +337,7 @@ const initialState: CentralState = {
       id: "evt-seed-1",
       clinicId: defaultClinicId,
       type: "architecture.ready",
-      message: "Modelo hibrido inicializado: Vercel central + Docker local.",
+      message: "OpenClinic listo con automatizaciones Astra en Vercel.",
       at: now
     }
   ],
@@ -351,7 +347,7 @@ const initialState: CentralState = {
       name: "Admin Plataforma",
       scope: "Global",
       permissions: ["clinicas", "usuarios", "reportes", "automatizaciones"],
-      description: "Control total de clinicas, nodos Docker y configuracion central."
+      description: "Control total de clinicas, roles y configuracion central."
     },
     {
       id: "clinic-admin",
@@ -1036,15 +1032,15 @@ const initialState: CentralState = {
       expectedOutput: "Borradores con datos minimos, aprobacion_requerida y canales sugeridos."
     },
     {
-      id: "auto-sync-contador",
+      id: "auto-operaciones-semanal",
       clinicId: defaultClinicId,
-      name: "Paquete semanal para contador",
-      intent: "sync",
+      name: "Revision semanal de operaciones",
+      intent: "operaciones",
       role: "contador",
       priority: "normal",
       prompt:
-        "Compacta eventos, cierre de caja semanal, facturas pendientes y alertas para sincronizacion central del contador.",
-      expectedOutput: "Batch de sincronizacion con trazabilidad y alertas."
+        "Prepara un resumen semanal de operaciones, cierres de caja, facturas pendientes y alertas para administracion.",
+      expectedOutput: "Resumen semanal con pendientes y acciones recomendadas."
     }
   ]
 };
@@ -1479,12 +1475,25 @@ function ensureStateShape(state: RecoverableCentralState): CentralState {
   state.pendingInvoices ??= structuredClone(initialState.pendingInvoices);
   state.reports ??= structuredClone(initialState.reports);
   state.automations ??= structuredClone(initialState.automations);
-  state.clinics = state.clinics.map((clinic) => {
-    const configured = getPublicClinic(clinic.id);
-    return configured
-      ? { ...clinic, name: configured.name, region: configured.region, nodeUrl: configured.nodeUrl }
-      : clinic;
-  });
+  state.clinics = state.clinics.map((clinic) => ({ id: clinic.id, name: clinic.name, region: clinic.region }));
+  // Remove legacy node records when loading state previously stored in Firestore.
+  state.tasks = state.tasks
+    .filter((task) => String(task.intent) !== "sync" && String(task.status) !== "sent-local")
+    .map((task) => ({
+      ...task,
+      intent: String(task.intent) === "gestion-local" ? "operaciones" : task.intent
+    }));
+  state.events = state.events.filter(
+    (event) =>
+      !/^(local\.|node\.|sync\.)/i.test(event.type) &&
+      !/openclaw|docker|nodo local|cola central preparada|sincronizacion local|ejecucion local|gateway/i.test(event.message)
+  );
+  state.automations = state.automations
+    .filter((template) => String(template.intent) !== "sync")
+    .map((template) => ({
+      ...template,
+      intent: String(template.intent) === "gestion-local" ? "operaciones" : template.intent
+    }));
   configuredClinics.forEach((clinic) => {
     if (!state.clinics?.some((item) => item.id === clinic.id)) {
       state.clinics?.push(structuredClone(clinic));
@@ -1510,20 +1519,10 @@ function compactTaskResult(result: unknown): unknown {
     warning: result.warning,
     error: result.error,
     note: result.note,
-    reason: result.reason,
-    hint: result.hint,
-    nextAction: result.nextAction,
-    timeoutMs: result.timeoutMs,
-    queuedCentral: result.queuedCentral,
-    forwarded: result.forwarded,
-    nodeUrl: result.nodeUrl,
-    upstreamStatus: result.upstreamStatus,
-    upstreamContentType: result.upstreamContentType,
     summary: typeof result.summary === "string" ? result.summary : nestedResult.summary,
     playbook: result.playbook ?? nestedResult.playbook,
     dataSource: result.dataSource ?? nestedResult.dataSource,
-    modelRunError: result.modelRunError ?? nestedResult.modelRunError,
-    outbox: result.outbox
+    modelRunError: result.modelRunError ?? nestedResult.modelRunError
   };
 }
 

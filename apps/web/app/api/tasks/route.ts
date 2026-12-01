@@ -20,7 +20,7 @@ import { canAccessClinic, requireAuthenticatedUser } from "@/lib/firebase-admin"
 
 const taskSchema = z.object({
   clinicId: z.string().min(1),
-  intent: z.enum(["agenda", "correos", "contabilidad", "historial", "gestion-local", "sync"]),
+  intent: z.enum(["agenda", "correos", "contabilidad", "historial", "operaciones"]),
   priority: z.enum(["normal", "alta", "critica"]).default("normal"),
   prompt: z.string().min(8).max(2000)
 });
@@ -234,7 +234,7 @@ function buildAstraExecutionContext(clinicId: string, intent: AstraTaskInput["in
       .slice(0, 20)
       .map(compactAppointment);
     selected.staff = byClinic(state.staff).filter((member) => member.role === "medico").slice(0, 20).map(compactStaff);
-  } else if (intent === "gestion-local") {
+  } else if (intent === "operaciones") {
     selected.staff = byClinic(state.staff).slice(0, 40).map(compactStaff);
     selected.schedules = byClinic(state.schedules).slice(0, 60).map((schedule) => ({
       doctorId: schedule.doctorId,

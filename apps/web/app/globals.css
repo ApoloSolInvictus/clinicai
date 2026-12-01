@@ -1584,61 +1584,6 @@ h1 {
   white-space: nowrap;
 }
 
-.sync-box {
-  display: grid;
-  gap: 12px;
-}
-
-.sync-meta {
-  display: grid;
-  gap: 8px;
-}
-
-.sync-line {
-  display: flex;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 10px 0;
-  border-bottom: 1px solid var(--line);
-  color: var(--muted);
-  font-size: 13px;
-}
-
-.sync-line strong {
-  color: var(--ink);
-  text-align: right;
-}
-
-.outbox-panel {
-  display: grid;
-  gap: 12px;
-}
-
-.outbox-row {
-  align-items: flex-start;
-}
-
-.outbox-copy {
-  display: grid;
-  gap: 7px;
-  min-width: 0;
-}
-
-.outbox-target {
-  display: grid;
-  gap: 3px;
-  color: var(--muted);
-  font-size: 12px;
-  overflow-wrap: anywhere;
-}
-
-.outbox-actions {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  gap: 8px;
-}
-
 .result-box {
   max-height: 300px;
   overflow: auto;
@@ -1703,7 +1648,6 @@ h1 {
 .field label,
 .activity p,
 .event-time,
-.sync-line,
 .muted-text {
   color: var(--muted);
 }
@@ -1726,8 +1670,7 @@ h3,
 .patient-list-item strong,
 .reader-block strong,
 .nested-row strong,
-.mini-stat b,
-.sync-line strong {
+.mini-stat b {
   color: var(--ink);
 }
 
@@ -1870,8 +1813,7 @@ h3,
 
 .data-table th,
 .data-table td,
-.mini-stat,
-.sync-line {
+.mini-stat {
   border-bottom-color: var(--line);
 }
 

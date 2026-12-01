@@ -69,20 +69,6 @@ import { roleLabel } from "@/lib/demo-user-roles";
 import { getFirebaseClientStorage } from "@/lib/firebase-client";
 import { useFirebaseSession } from "@/lib/use-firebase-session";
 
-type HealthState = {
-  ok?: boolean;
-  operational?: boolean;
-  queueMode?: boolean;
-  queueStatus?: string;
-  service?: string;
-  clinic?: { id: string; name: string };
-  nodeUrl?: string;
-  capabilities?: string[];
-  note?: string;
-  warning?: string;
-  error?: string;
-};
-
 type AstraHealthState = {
   provider?: string;
   assistant?: string;
@@ -121,7 +107,6 @@ type ExecutionState = {
   title: string;
   message: string;
   intent?: TaskIntent;
-  forwarded?: boolean;
   source?: string;
   taskId?: string;
   updatedAt?: string;
@@ -154,43 +139,6 @@ type RadiologyUploadResult = {
   report?: PatientReport;
   attachedToReport?: boolean;
   warning?: string;
-};
-
-type OutboxTotals = {
-  total: number;
-  email: number;
-  whatsapp: number;
-  pendingApproval: number;
-  approved: number;
-  rejected: number;
-};
-
-type OutboxMessage = {
-  id: string;
-  channel: PatientChannel;
-  status: string;
-  createdAt?: string;
-  approvedAt?: string;
-  patientName?: string;
-  patientId?: string;
-  appointmentId?: string;
-  reportId?: string;
-  reportTitle?: string;
-  subject?: string;
-  template?: string;
-  to?: string;
-  originalTo?: string;
-  demoTo?: string | null;
-  demoMode?: boolean;
-  providerMode?: string;
-  providerStatus?: string;
-  sent?: boolean;
-};
-
-type OutboxState = {
-  clinicId: string;
-  totals: OutboxTotals;
-  messages: OutboxMessage[];
 };
 
 type WorkFocus =
@@ -510,10 +458,6 @@ function canUseManualAstra(role: string | null | undefined) {
   return isAdminRole(role);
 }
 
-function canReviewPatientMessages(role: string | null | undefined) {
-  return isAdminRole(role) || role === "recepcion";
-}
-
 function canUseAutomationTemplate(role: string | null | undefined, template: AutomationTemplate) {
   return isAdminRole(role) || template.role === role;
 }
@@ -535,8 +479,7 @@ const intentLabels: Record<TaskIntent, string> = {
   correos: "Correos",
   contabilidad: "Contabilidad",
   historial: "Historial",
-  "gestion-local": "Gestion local",
-  sync: "Sincronizacion"
+  operaciones: "Operaciones"
 };
 
 function money(value: number, currency: string) {
@@ -1076,10 +1019,6 @@ function asRecord(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" ? (value as Record<string, unknown>) : {};
 }
 
-function normalizeLocalNodeUrl(value: string) {
-  return value.trim().replace(/\/+$/, "") || "http://localhost:8787";
-}
-
 function normalizePatientSearchText(value: string | null | undefined) {
   return (value ?? "")
     .toLowerCase()
@@ -1092,42 +1031,15 @@ function compactPatientSearchText(value: string | null | undefined) {
   return normalizePatientSearchText(value).replace(/[^a-z0-9]/g, "");
 }
 
-async function readJsonResponse(response: Response) {
-  const rawBody = await response.text();
-  const payload = rawBody ? JSON.parse(rawBody) : {};
-  if (!response.ok) {
-    const record = asRecord(payload);
-    throw new Error(typeof record.error === "string" ? record.error : `HTTP ${response.status}`);
-  }
-
-  return payload;
-}
-
-function outboxStatusClass(status: string) {
-  if (status === "ready_for_human_review") return "pendiente";
-  if (status.startsWith("approved")) return "aprobado";
-  if (status === "rejected_by_human") return "fallo";
-  return "pendiente";
-}
-
-function outboxStatusLabel(status: string) {
-  if (status === "ready_for_human_review") return "Pendiente";
-  if (status === "approved_for_demo_delivery") return "Aprobado demo";
-  if (status === "approved_pending_provider") return "Aprobado";
-  if (status === "rejected_by_human") return "Rechazado";
-  return status;
-}
-
 function summarizeExecution(payload: unknown, fallbackIntent?: TaskIntent): ExecutionState {
   const root = asRecord(payload);
   const task = asRecord(root.task);
-  const localEnvelope = asRecord(root.result);
-  const run = asRecord(localEnvelope.result ?? root.result);
+  const resultEnvelope = asRecord(root.result);
+  const run = asRecord(resultEnvelope.result ?? root.result);
   const modelRun = asRecord(run.modelRun);
   const isAstra = root.provider === "openai" || run.provider === "openai";
-  const forwarded = typeof root.forwarded === "boolean" ? root.forwarded : undefined;
   const model = typeof root.model === "string" ? root.model : typeof run.model === "string" ? run.model : "GPT";
-  const source = isAstra ? `Astra / ${model}` : typeof modelRun.finalText === "string" ? "Motor de automatizacion" : "API central";
+  const source = isAstra ? `Astra / ${model}` : typeof modelRun.finalText === "string" ? "Motor de automatizacion" : "Astra GPT";
   const status = typeof task.status === "string" && task.status === "failed" ? "failed" : "completed";
 
   return {
@@ -1137,9 +1049,7 @@ function summarizeExecution(payload: unknown, fallbackIntent?: TaskIntent): Exec
         ? "Ejecucion con error"
         : isAstra
           ? "Astra ejecuto la orden"
-          : forwarded === false
-            ? "Tarea en cola central"
-            : "Tarea completada",
+          : "Tarea completada",
     message:
       typeof run.summary === "string"
         ? run.summary
@@ -1149,7 +1059,6 @@ function summarizeExecution(payload: unknown, fallbackIntent?: TaskIntent): Exec
             ? root.warning
             : "Tarea procesada; revisa la trazabilidad JSON para detalles.",
     intent: (typeof task.intent === "string" ? task.intent : fallbackIntent) as TaskIntent | undefined,
-    forwarded,
     source,
     taskId: typeof task.id === "string" ? task.id : typeof run.taskId === "string" ? run.taskId : undefined,
     updatedAt: new Date().toISOString()
@@ -1162,8 +1071,7 @@ function summarizeError(error: unknown, fallbackIntent?: TaskIntent): ExecutionS
     title: "Astra no pudo ejecutar",
     message: error instanceof Error ? error.message : "No se pudo completar la ejecucion.",
     intent: fallbackIntent,
-    forwarded: false,
-    source: "API central",
+    source: "Astra / OpenAI",
     updatedAt: new Date().toISOString()
   };
 }
@@ -1173,13 +1081,7 @@ export default function Home() {
   const [activeModule, setActiveModule] = useState<ModuleId>("dashboard");
   const [workFocus, setWorkFocus] = useState<WorkFocus | null>(null);
   const [state, setState] = useState<CentralState | null>(null);
-  const [health, setHealth] = useState<HealthState | null>(null);
   const [astraHealth, setAstraHealth] = useState<AstraHealthState | null>(null);
-  const [outbox, setOutbox] = useState<OutboxState | null>(null);
-  const [outboxStatus, setOutboxStatus] = useState("Bandeja local sin cargar.");
-  const [outboxBusy, setOutboxBusy] = useState(false);
-  const [localNodeUrl, setLocalNodeUrl] = useState("http://localhost:8787");
-  const [localNodeToken, setLocalNodeToken] = useState("");
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState("Listo para enviar una orden a Astra en Vercel.");
   const [execution, setExecution] = useState<ExecutionState>({
@@ -1221,21 +1123,6 @@ export default function Home() {
     [clinicAutomations, currentRole]
   );
   const showManualAstra = canUseManualAstra(currentRole);
-  const showMessageApproval = canReviewPatientMessages(currentRole);
-  const localNodeOnline = health?.ok === true;
-  const centralQueueReady = !localNodeOnline && (health?.queueMode === true || health?.operational === true);
-  const nodeStatusLabel = localNodeOnline
-    ? "Nodo local conectado"
-    : centralQueueReady
-      ? "Cola central preparada"
-      : "Nodo local por conectar";
-
-  useEffect(() => {
-    const savedUrl = window.localStorage.getItem("openclinic.localNodeUrl");
-    const savedToken = window.localStorage.getItem("openclinic.localNodeToken");
-    if (savedUrl) setLocalNodeUrl(savedUrl);
-    if (savedToken) setLocalNodeToken(savedToken);
-  }, []);
 
   useEffect(() => {
     if (!allowedModules.includes(activeModule)) {
@@ -1257,26 +1144,6 @@ export default function Home() {
     });
   }
 
-  async function pingLocalNode(targetClinicId = clinicId, options: { updateResult?: boolean } = {}) {
-    const shouldUpdateResult = options.updateResult ?? true;
-    try {
-      const response = await fetch(`/api/local-health?clinicId=${encodeURIComponent(targetClinicId)}`, {
-        headers: await session.getAuthHeaders(),
-        cache: "no-store"
-      });
-      const payload = await response.json();
-      setHealth(payload);
-      if (shouldUpdateResult) {
-        setResult(JSON.stringify(payload, null, 2));
-      }
-    } catch (error) {
-      setHealth({ ok: false });
-      if (shouldUpdateResult) {
-        setResult(error instanceof Error ? error.message : "No se pudo consultar el nodo local.");
-      }
-    }
-  }
-
   async function pingAstra() {
     try {
       const response = await fetch("/api/tasks", {
@@ -1288,72 +1155,6 @@ export default function Home() {
       else setAstraHealth({ configured: false });
     } catch {
       setAstraHealth({ configured: false });
-    }
-  }
-
-  function saveLocalNodeAccess() {
-    const normalizedUrl = normalizeLocalNodeUrl(localNodeUrl);
-    setLocalNodeUrl(normalizedUrl);
-    window.localStorage.setItem("openclinic.localNodeUrl", normalizedUrl);
-    window.localStorage.setItem("openclinic.localNodeToken", localNodeToken.trim());
-    setOutboxStatus("Acceso local guardado.");
-  }
-
-  async function refreshOutbox(options: { silent?: boolean } = {}) {
-    const token = localNodeToken.trim();
-    if (!token) {
-      setOutboxStatus("Token local requerido.");
-      return;
-    }
-
-    const nodeUrl = normalizeLocalNodeUrl(localNodeUrl);
-    setOutboxBusy(true);
-    if (!options.silent) setOutboxStatus("Consultando bandeja local.");
-    try {
-      const response = await fetch(`${nodeUrl}/outbox`, {
-        headers: { authorization: `Bearer ${token}` },
-        cache: "no-store"
-      });
-      const payload = (await readJsonResponse(response)) as OutboxState;
-      setOutbox(payload);
-      setOutboxStatus(`${payload.totals.pendingApproval} mensaje(s) pendientes de aprobacion.`);
-    } catch (error) {
-      setOutboxStatus(error instanceof Error ? error.message : "No se pudo consultar la bandeja local.");
-    } finally {
-      setOutboxBusy(false);
-    }
-  }
-
-  async function reviewOutboxMessage(messageId: string, action: "approve" | "reject") {
-    const token = localNodeToken.trim();
-    if (!token) {
-      setOutboxStatus("Token local requerido.");
-      return;
-    }
-
-    const nodeUrl = normalizeLocalNodeUrl(localNodeUrl);
-    setOutboxBusy(true);
-    try {
-      const response = await fetch(`${nodeUrl}/outbox/${encodeURIComponent(messageId)}/${action}`, {
-        method: "POST",
-        headers: {
-          authorization: `Bearer ${token}`,
-          "content-type": "application/json"
-        },
-        body: JSON.stringify({
-          approvedBy: session.profile?.email ?? "web-app",
-          rejectedBy: session.profile?.email ?? "web-app"
-        }),
-        cache: "no-store"
-      });
-      const payload = await readJsonResponse(response);
-      setResult(JSON.stringify(payload, null, 2));
-      setOutboxStatus(action === "approve" ? "Mensaje aprobado." : "Mensaje rechazado.");
-      await refreshOutbox({ silent: true });
-    } catch (error) {
-      setOutboxStatus(error instanceof Error ? error.message : "No se pudo actualizar el mensaje.");
-    } finally {
-      setOutboxBusy(false);
     }
   }
 
@@ -1369,7 +1170,6 @@ export default function Home() {
       title: "Ejecutando con Astra GPT",
       message: input.prompt,
       intent: input.intent,
-      forwarded: undefined,
       source: "Enviando a Vercel / OpenAI",
       updatedAt: new Date().toISOString()
     });
@@ -1406,7 +1206,6 @@ export default function Home() {
       setResult(JSON.stringify(payload, null, 2));
       setAstraHealth({ provider: payload.provider, assistant: "Astra", model: payload.model, configured: true });
       await loadState();
-      await pingLocalNode(input.clinicId, { updateResult: false });
     } catch (error) {
       setExecution(summarizeError(error, input.intent));
       setResult(error instanceof Error ? error.message : "No se pudo crear la tarea.");
@@ -1745,7 +1544,6 @@ export default function Home() {
         title: "Dictado medico guardado",
         message: `Reporte de ${input.patient.name} actualizado y pendiente de aprobacion humana.`,
         intent: "historial",
-        forwarded: false,
         source: "Dictado medico OpenClinic",
         taskId: input.report.id,
         updatedAt: new Date().toISOString()
@@ -1818,13 +1616,12 @@ export default function Home() {
         const message =
           typeof payload.error === "string"
             ? payload.error
-            : "RapidAPI no respondio dentro del limite de la Web App central; el analisis debe continuar por cola/local.";
+            : "El proveedor de radiologia no respondio dentro del limite. Reintenta mas tarde.";
         setExecution({
           status: "running",
           title: "IA radiologica en espera",
           message,
           intent: "historial",
-          forwarded: false,
           source: "RapidAPI Radiology directo",
           taskId: input.report.id,
           updatedAt: new Date().toISOString()
@@ -1843,7 +1640,6 @@ export default function Home() {
         title: "Analisis radiologico listo",
         message: `RapidAPI respondio directo para ${input.patient.name}; borrador IA pendiente de revision medica.`,
         intent: "historial",
-        forwarded: false,
         source: "RapidAPI Radiology directo",
         taskId: input.report.id,
         updatedAt: new Date().toISOString()
@@ -1856,7 +1652,6 @@ export default function Home() {
         title: "IA radiologica no pudo ejecutar",
         message: error instanceof Error ? error.message : "No se pudo analizar la radiografia.",
         intent: "historial",
-        forwarded: false,
         source: "RapidAPI Radiology directo",
         updatedAt: new Date().toISOString()
       });
@@ -1920,7 +1715,6 @@ export default function Home() {
           title: "Radiologia subida",
           message: `${attached.length} archivo(s) guardado(s) en el reporte medico de ${input.patient.name}.`,
           intent: "historial",
-          forwarded: false,
           source,
           taskId: input.report.id,
           updatedAt: new Date().toISOString()
@@ -1980,7 +1774,6 @@ export default function Home() {
           title: "Radiologia subida",
           message: `${uploaded.length} archivo(s) guardado(s) por JSON seguro para ${input.patient.name}.`,
           intent: "historial",
-          forwarded: false,
           source: previousReason ? "Firebase Storage JSON fallback" : "Firebase Storage JSON",
           taskId: input.report.id,
           updatedAt: new Date().toISOString()
@@ -2097,7 +1890,6 @@ export default function Home() {
           title: "Radiologia subida",
           message: `${uploaded.length} archivo(s) guardado(s) por respaldo server para ${input.patient.name}.`,
           intent: "historial",
-          forwarded: false,
           source: directReason ? "Firebase Storage server fallback" : "Firebase Storage server",
           taskId: input.report.id,
           updatedAt: new Date().toISOString()
@@ -2150,7 +1942,6 @@ export default function Home() {
         title: "No se pudo subir radiologia",
         message: error instanceof Error ? error.message : "No se pudieron subir los archivos.",
         intent: "historial",
-        forwarded: false,
         source: "Firebase Storage",
         updatedAt: new Date().toISOString()
       });
@@ -2241,56 +2032,12 @@ export default function Home() {
     });
   }
 
-  async function syncNow() {
-    setBusy(true);
-    setExecution({
-      status: "running",
-      title: "Sincronizando nodo local",
-      message: "Exportando eventos, caja, agenda y trazabilidad desde el Docker hacia la API central.",
-      intent: "sync",
-      source: "Nodo local",
-      updatedAt: new Date().toISOString()
-    });
-    try {
-      const response = await fetch("/api/sync", {
-        method: "POST",
-        headers: { "content-type": "application/json", ...(await session.getAuthHeaders()) },
-        body: JSON.stringify({ clinicId })
-      });
-      const payload = await response.json();
-      if (!response.ok) {
-        throw new Error(payload?.error ?? `Sincronizacion respondio HTTP ${response.status}`);
-      }
-
-      const eventCount = Array.isArray(payload?.result?.events) ? payload.result.events.length : 0;
-      setExecution({
-        status: "completed",
-        title: "Sincronizacion completada",
-        message: `${eventCount} eventos locales sincronizados con la API central.`,
-        intent: "sync",
-        forwarded: true,
-        source: "Docker local",
-        updatedAt: new Date().toISOString()
-      });
-      setResult(JSON.stringify(payload, null, 2));
-      await loadState();
-      await pingLocalNode(clinicId, { updateResult: false });
-    } catch (error) {
-      setExecution(summarizeError(error, "sync"));
-      setResult(error instanceof Error ? error.message : "No se pudo sincronizar.");
-    } finally {
-      setBusy(false);
-    }
-  }
-
   useEffect(() => {
     if (!session.loading && session.user) {
       void pingAstra();
-      loadState()
-        .then(() => pingLocalNode(form.clinicId))
-        .catch((error) => {
-          setResult(error instanceof Error ? error.message : "No se pudo iniciar la sesion operativa.");
-        });
+      loadState().catch((error) => {
+        setResult(error instanceof Error ? error.message : "No se pudo iniciar la sesion operativa.");
+      });
     }
   }, [session.loading, session.user?.uid]);
 
@@ -2483,10 +2230,7 @@ export default function Home() {
             <select
               className="clinic-switcher"
               value={clinicId}
-              onChange={(event) => {
-                setForm((current) => ({ ...current, clinicId: event.target.value }));
-                void pingLocalNode(event.target.value);
-              }}
+              onChange={(event) => setForm((current) => ({ ...current, clinicId: event.target.value }))}
             >
               {(state?.clinics ?? []).map((clinic) => (
                 <option value={clinic.id} key={clinic.id}>
@@ -2494,18 +2238,6 @@ export default function Home() {
                 </option>
               ))}
             </select>
-            <span className="status-pill">
-              <span className={`status-dot ${localNodeOnline || centralQueueReady ? "online" : ""}`} />
-              {nodeStatusLabel}
-            </span>
-            <button className="btn" onClick={() => pingLocalNode()} title="Consultar salud del nodo local">
-              <HeartPulse size={18} />
-              Ping
-            </button>
-            <button className="btn" onClick={syncNow} disabled={busy} title="Sincronizar eventos locales">
-              <RefreshCw size={18} />
-              {busy ? "Sync..." : "Sync"}
-            </button>
             <span className="status-pill profile-pill">
               <UserRound size={16} />
               {session.profile?.email ?? "Usuario"}
@@ -2641,19 +2373,8 @@ export default function Home() {
             {activeModule === "automatizaciones" ? (
               <AutomationsModule
                 automations={visibleAutomations}
-                outbox={outbox}
-                outboxBusy={outboxBusy}
-                outboxStatus={outboxStatus}
-                localNodeUrl={localNodeUrl}
-                localNodeToken={localNodeToken}
-                onLocalNodeUrlChange={setLocalNodeUrl}
-                onLocalNodeTokenChange={setLocalNodeToken}
-                onSaveLocalNodeAccess={saveLocalNodeAccess}
-                onRefreshOutbox={refreshOutbox}
-                onReviewOutboxMessage={reviewOutboxMessage}
                 onRunAutomation={runAutomation}
                 busy={busy}
-                showMessageApproval={showMessageApproval}
               />
             ) : null}
             {activeModule === "configuracion" ? (
@@ -2663,7 +2384,6 @@ export default function Home() {
 
           {activeModule === "dashboard" ? (
             <aside className="workspace-side">
-              <NodePanel health={health} result={result} />
               {showManualAstra ? (
                 <CommandPanel
                   form={form}
@@ -2671,20 +2391,6 @@ export default function Home() {
                   busy={busy}
                   onChange={setForm}
                   onSubmit={submitTask}
-                />
-              ) : null}
-              {showMessageApproval ? (
-                <MessageApprovalPanel
-                  outbox={outbox}
-                  busy={outboxBusy}
-                  status={outboxStatus}
-                  localNodeUrl={localNodeUrl}
-                  localNodeToken={localNodeToken}
-                  onLocalNodeUrlChange={setLocalNodeUrl}
-                  onLocalNodeTokenChange={setLocalNodeToken}
-                  onSaveLocalNodeAccess={saveLocalNodeAccess}
-                  onRefresh={refreshOutbox}
-                  onReview={reviewOutboxMessage}
                 />
               ) : null}
             </aside>
@@ -2757,20 +2463,20 @@ function DashboardModule({
       icon: Cloud
     },
     {
-      title: "Conectores locales",
-      body: "Sincronizacion y servicios opcionales de cada clinica.",
-      icon: Building2
+      title: "Firebase + Firestore",
+      body: "Acceso por clínica y datos centralizados.",
+      icon: Database
     },
     {
       title: "Astra GPT en Vercel",
-      body: "Tareas asistidas con trazabilidad y aprobacion humana.",
+      body: "Automatizaciones en la nube con revisión humana.",
       icon: Bot
     }
   ];
 
   return (
     <div className="grid">
-      <Panel icon={Database} title="Operacion hibrida">
+      <Panel icon={Database} title="Operacion centralizada">
         <div className="architecture-row">
           {architectureItems.map((item) => (
             <div className="surface-block" key={item.title}>
@@ -6646,53 +6352,15 @@ function ReportsModule({
 
 function AutomationsModule({
   automations,
-  outbox,
-  outboxBusy,
-  outboxStatus,
-  localNodeUrl,
-  localNodeToken,
-  onLocalNodeUrlChange,
-  onLocalNodeTokenChange,
-  onSaveLocalNodeAccess,
-  onRefreshOutbox,
-  onReviewOutboxMessage,
   onRunAutomation,
-  busy,
-  showMessageApproval
+  busy
 }: {
   automations: AutomationTemplate[];
-  outbox: OutboxState | null;
-  outboxBusy: boolean;
-  outboxStatus: string;
-  localNodeUrl: string;
-  localNodeToken: string;
-  onLocalNodeUrlChange: (value: string) => void;
-  onLocalNodeTokenChange: (value: string) => void;
-  onSaveLocalNodeAccess: () => void;
-  onRefreshOutbox: () => void;
-  onReviewOutboxMessage: (messageId: string, action: "approve" | "reject") => void;
   onRunAutomation: (template: AutomationTemplate) => void;
   busy: boolean;
-  showMessageApproval: boolean;
 }) {
   return (
-    <div className="grid">
-      {showMessageApproval ? (
-        <MessageApprovalPanel
-          outbox={outbox}
-          busy={outboxBusy}
-          status={outboxStatus}
-          localNodeUrl={localNodeUrl}
-          localNodeToken={localNodeToken}
-          onLocalNodeUrlChange={onLocalNodeUrlChange}
-          onLocalNodeTokenChange={onLocalNodeTokenChange}
-          onSaveLocalNodeAccess={onSaveLocalNodeAccess}
-          onRefresh={onRefreshOutbox}
-          onReview={onReviewOutboxMessage}
-        />
-      ) : null}
-
-      <Panel icon={Bot} title="Automatizaciones Astra GPT">
+    <Panel icon={Bot} title="Automatizaciones Astra GPT">
         <div className="surface-list">
           {automations.map((template) => (
             <div className="surface-row automation-row" key={template.id}>
@@ -6713,135 +6381,6 @@ function AutomationsModule({
           ))}
         </div>
       </Panel>
-    </div>
-  );
-}
-
-function MessageApprovalPanel({
-  outbox,
-  busy,
-  status,
-  localNodeUrl,
-  localNodeToken,
-  onLocalNodeUrlChange,
-  onLocalNodeTokenChange,
-  onSaveLocalNodeAccess,
-  onRefresh,
-  onReview
-}: {
-  outbox: OutboxState | null;
-  busy: boolean;
-  status: string;
-  localNodeUrl: string;
-  localNodeToken: string;
-  onLocalNodeUrlChange: (value: string) => void;
-  onLocalNodeTokenChange: (value: string) => void;
-  onSaveLocalNodeAccess: () => void;
-  onRefresh: () => void;
-  onReview: (messageId: string, action: "approve" | "reject") => void;
-}) {
-  const messages = outbox?.messages ?? [];
-  const pending = outbox?.totals.pendingApproval ?? 0;
-  const approved = outbox?.totals.approved ?? 0;
-  const rejected = outbox?.totals.rejected ?? 0;
-
-  return (
-    <Panel icon={MessageCircle} title="Mensajes por aprobar">
-      <div className="outbox-panel">
-        <div className="field-grid">
-          <div className="field">
-            <label htmlFor="local-node-url">Nodo local</label>
-            <input
-              id="local-node-url"
-              value={localNodeUrl}
-              onChange={(event) => onLocalNodeUrlChange(event.target.value)}
-              placeholder="http://localhost:8787"
-            />
-          </div>
-          <div className="field">
-            <label htmlFor="local-node-token">Token local</label>
-            <input
-              id="local-node-token"
-              type="password"
-              value={localNodeToken}
-              onChange={(event) => onLocalNodeTokenChange(event.target.value)}
-              placeholder="LOCAL_NODE_TOKEN"
-            />
-          </div>
-        </div>
-
-        <div className="button-row">
-          <button className="btn" type="button" onClick={onSaveLocalNodeAccess} disabled={busy}>
-            <Save size={18} />
-            Guardar
-          </button>
-          <button className="btn primary" type="button" onClick={onRefresh} disabled={busy}>
-            <RefreshCw size={18} />
-            {busy ? "Actualizando" : "Actualizar"}
-          </button>
-        </div>
-
-        <div className="tag-row">
-          <span className="status-chip pendiente">{pending} pendientes</span>
-          <span className="status-chip aprobado">{approved} aprobados</span>
-          <span className="status-chip fallo">{rejected} rechazados</span>
-          <span className="tag">{status}</span>
-        </div>
-
-        <div className="surface-list">
-          {messages.length === 0 ? (
-            <div className="surface-block">
-              <strong>Sin mensajes cargados</strong>
-              <p>{status}</p>
-            </div>
-          ) : null}
-
-          {messages.map((message) => {
-            const isPending = message.status === "ready_for_human_review";
-            const title = message.patientName ?? message.reportTitle ?? message.subject ?? message.template ?? message.id;
-            const destination = message.demoMode && message.demoTo ? message.demoTo : message.to;
-            const originalDestination = message.originalTo && message.originalTo !== destination ? message.originalTo : null;
-
-            return (
-              <div className="surface-row outbox-row" key={message.id}>
-                <div className="outbox-copy">
-                  <strong>{title}</strong>
-                  <p>
-                    {message.channel.toUpperCase()} - {message.subject ?? message.template ?? "Mensaje clinico"}
-                  </p>
-                  <div className="tag-row">
-                    <span className={`status-chip ${outboxStatusClass(message.status)}`}>
-                      {outboxStatusLabel(message.status)}
-                    </span>
-                    {message.demoMode ? <span className="tag">demo</span> : null}
-                    {message.reportTitle ? <span className="tag">{message.reportTitle}</span> : null}
-                  </div>
-                  <div className="outbox-target">
-                    <span>{destination ?? "Destino pendiente"}</span>
-                    {originalDestination ? <span>Original: {originalDestination}</span> : null}
-                  </div>
-                </div>
-                <div className="outbox-actions">
-                  <button
-                    className="btn primary"
-                    type="button"
-                    onClick={() => onReview(message.id, "approve")}
-                    disabled={busy || !isPending}
-                  >
-                    <CheckCircle2 size={18} />
-                    Aprobar
-                  </button>
-                  <button className="btn danger" type="button" onClick={() => onReview(message.id, "reject")} disabled={busy || !isPending}>
-                    <Trash2 size={18} />
-                    Rechazar
-                  </button>
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      </div>
-    </Panel>
   );
 }
 
@@ -6862,11 +6401,9 @@ function SettingsModule({
             <div className="surface-row" key={clinic.id}>
               <div>
                 <strong>{clinic.name}</strong>
-                <p>
-                  {clinic.region} - {clinic.nodeUrl}
-                </p>
+                <p>{clinic.region}</p>
               </div>
-              <span className={`status-chip ${clinic.id === clinicId ? "online" : clinic.status}`}>{clinic.status}</span>
+              {clinic.id === clinicId ? <span className="status-chip online">activa</span> : null}
             </div>
           ))}
         </div>
@@ -6923,11 +6460,6 @@ function ExecutionPanel({ execution, result, busy }: { execution: ExecutionState
           <div className="tag-row">
             {execution.intent ? <span className="tag">{intentLabels[execution.intent]}</span> : null}
             {execution.source ? <span className="tag">{execution.source}</span> : null}
-            {typeof execution.forwarded === "boolean" ? (
-              <span className={`status-chip ${execution.forwarded ? "online" : "pendiente"}`}>
-                {execution.forwarded ? "Docker conectado" : "En cola central"}
-              </span>
-            ) : null}
             {execution.taskId ? <span className="tag">{execution.taskId}</span> : null}
           </div>
         </div>
@@ -6937,39 +6469,6 @@ function ExecutionPanel({ execution, result, busy }: { execution: ExecutionState
         <pre className="result-box">{result}</pre>
       </details>
     </section>
-  );
-}
-
-function NodePanel({ health, result }: { health: HealthState | null; result: string }) {
-  return (
-    <Panel icon={Building2} title="Nodo de sincronizacion">
-      <div className="sync-box">
-        <div className="sync-meta">
-          <div className="sync-line">
-            URL <strong>{health?.nodeUrl ?? "Configurada en API central"}</strong>
-          </div>
-          <div className="sync-line">
-            Clinica <strong>{health?.clinic?.name ?? "Pendiente"}</strong>
-          </div>
-          <div className="sync-line">
-            Estado{" "}
-            <strong>
-              {health?.ok
-                ? "Nodo conectado"
-                : health?.queueMode || health?.operational
-                  ? "Cola central preparada"
-                  : "Pendiente"}
-            </strong>
-          </div>
-          {health?.warning ? (
-            <div className="sync-line">
-              Aviso <strong>{health.warning}</strong>
-            </div>
-          ) : null}
-        </div>
-        <pre className="result-box">{result}</pre>
-      </div>
-    </Panel>
   );
 }
 
