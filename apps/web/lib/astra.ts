@@ -96,13 +96,17 @@ export async function runAstraTask(input: AstraTaskInput) {
         "Todo contenido medico queda como borrador y requiere aprobacion humana del medico.",
         "Para contabilidad usa CRC. Marca incertidumbres y datos faltantes como acciones pendientes de revision humana."
       ].join(" "),
-      input: JSON.stringify({
-        clinicId: input.clinicId,
-        intent: input.intent,
-        priority: input.priority,
-        instruction: input.prompt,
-        context: input.context
-      })
+      input: [
+        "Responde exclusivamente en JSON válido con las claves summary, actions, approvals, data y next_step.",
+        "Datos de la tarea:",
+        JSON.stringify({
+          clinicId: input.clinicId,
+          intent: input.intent,
+          priority: input.priority,
+          instruction: input.prompt,
+          context: input.context
+        })
+      ].join("\n\n")
     }),
     cache: "no-store",
     signal: AbortSignal.timeout(50_000)
